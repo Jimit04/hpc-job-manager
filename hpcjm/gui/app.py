@@ -14,6 +14,7 @@ from hpcjm.core.jobscript import render_job_script
 from hpcjm.core.jobstore import JobStore
 from hpcjm.core.models import JobSpec
 from hpcjm.core.paths import ensure_app_data_dirs
+from hpcjm.core.retrieval import RetrievalSummary, retrieve_workdir
 from hpcjm.core.slurm import SlurmClient
 from hpcjm.core.ssh_client import HPCSSHClient, HostKeyVerificationError
 from hpcjm.core.submission import SubmissionError, submit_job
@@ -129,6 +130,8 @@ class SubmitWindow:
         self.current_operation = None
         self.last_records = {}
         self.monitor_timer = None
+        self.retrieval_cancel = None
+        self.current_retrieval = None
 
         self._build_menu()
         self.container = ttk.Frame(root, padding=12)
@@ -522,16 +525,30 @@ class SubmitWindow:
         self._start_worker("Submitting job...", operation)
 
     def show_submit(self):
+        if self.busy:
+            messagebox.showinfo(
+                "Operation in progress",
+                "Wait for the current HPC operation to finish before changing views.",
+                parent=self.root,
+            )
+            return
         self._build_submit()
 
     def show_monitor(self):
+        if self.busy:
+            messagebox.showinfo(
+                "Operation in progress",
+                "Wait for the current HPC operation to finish before changing views.",
+                parent=self.root,
+            )
+            return
         if self.monitor_timer is not None:
             self.root.after_cancel(self.monitor_timer)
             self.monitor_timer = None
         self._clear_content()
         self.root.title("HPC Job Manager - Monitor")
         self.content.columnconfigure(0, weight=1)
-        self.content.rowconfigure(2, weight=1)
+        self.content.rowconfigure(3, weight=1)
         heading = ttk.Frame(self.content)
         heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         ttk.Label(
@@ -562,6 +579,29 @@ class SubmitWindow:
         ttk.Button(
             controls, text="Remove local record", command=self.remove_selected
         ).pack(side=tk.LEFT, padx=6)
+        ttk.Button(
+            controls, text="Retrieve files", command=self.retrieve_selected
+        ).pack(side=tk.LEFT, padx=6)
+        self.cancel_retrieval_button = ttk.Button(
+            controls,
+            text="Cancel retrieval",
+            command=self.cancel_retrieval,
+            state=tk.DISABLED,
+        )
+        self.cancel_retrieval_button.pack(side=tk.LEFT, padx=6)
+        progress_frame = ttk.Frame(self.content)
+        progress_frame.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        progress_frame.columnconfigure(0, weight=1)
+        self.retrieval_progress_var = tk.StringVar(value="No retrieval in progress")
+        ttk.Label(
+            progress_frame, textvariable=self.retrieval_progress_var
+        ).grid(row=0, column=0, sticky="w")
+        self.retrieval_progress_bar = ttk.Progressbar(
+            progress_frame, mode="determinate", maximum=1, value=0
+        )
+        self.retrieval_progress_bar.grid(
+            row=1, column=0, sticky="ew", pady=(4, 0)
+        )
         columns = (
             "job_id", "job_name", "state", "solver", "partition",
             "nodes", "elapsed", "submitted", "hpc_workdir", "retrieved",
@@ -593,8 +633,8 @@ class SubmitWindow:
             self.content, orient=tk.VERTICAL, command=self.tree.yview
         )
         self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.grid(row=2, column=0, sticky="nsew")
-        scroll.grid(row=2, column=1, sticky="ns")
+        self.tree.grid(row=3, column=0, sticky="nsew")
+        scroll.grid(row=3, column=1, sticky="ns")
         self.refresh_monitor()
         self._schedule_monitor_refresh()
 
@@ -690,6 +730,190 @@ class SubmitWindow:
 
         self._start_worker("Cancelling job {0}...".format(job_id), operation)
 
+    def retrieve_selected(self):
+        job_id = self._selected_job_id()
+        if not job_id:
+            messagebox.showinfo("Select a job", "Select a finished job first.")
+            return
+        row = self.last_records.get(job_id, {})
+        state = row.get("state", "").split()
+        if not state or state[0] not in TERMINAL_STATES:
+            messagebox.showinfo(
+                "Job is not finished",
+                "Files can be retrieved after the job reaches a terminal state.",
+                parent=self.root,
+            )
+            return
+        record = self.store.load(job_id)
+        if record is None:
+            messagebox.showinfo(
+                "External job",
+                "This job has no local record, so there is no configured "
+                "destination or solver file filter.",
+                parent=self.root,
+            )
+            return
+        solver = self.config["solvers"].get(record.solver, {})
+        retrieval_config = solver.get("retrieve", {})
+        options = self._retrieval_options_dialog(
+            record,
+            retrieval_config.get("include", ["*"]),
+            retrieval_config.get("exclude", []),
+        )
+        if options is None:
+            return
+        self._start_retrieval(job_id, options)
+
+    def _retrieval_options_dialog(self, record, include, exclude):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Retrieve job files")
+        dialog.transient(self.root)
+        dialog.resizable(True, False)
+        dialog.columnconfigure(1, weight=1)
+        result = {}
+
+        ttk.Label(dialog, text="Local destination").grid(
+            row=0, column=0, sticky="w", padx=12, pady=8
+        )
+        destination_var = tk.StringVar(value=record.local_workdir)
+        ttk.Entry(dialog, textvariable=destination_var, width=55).grid(
+            row=0, column=1, sticky="ew", padx=8, pady=8
+        )
+
+        def choose_destination():
+            initial = destination_var.get()
+            if not Path(initial).is_dir():
+                initial = str(Path.home())
+            selected = filedialog.askdirectory(
+                initialdir=initial, parent=dialog
+            )
+            if selected:
+                destination_var.set(selected)
+
+        ttk.Button(
+            dialog, text="Browse", command=choose_destination
+        ).grid(row=0, column=2, padx=(0, 12), pady=8)
+        ttk.Label(dialog, text="Include patterns").grid(
+            row=1, column=0, sticky="w", padx=12, pady=8
+        )
+        include_var = tk.StringVar(value=", ".join(include))
+        ttk.Entry(dialog, textvariable=include_var).grid(
+            row=1, column=1, columnspan=2, sticky="ew", padx=8, pady=8
+        )
+        ttk.Label(dialog, text="Exclude patterns").grid(
+            row=2, column=0, sticky="w", padx=12, pady=8
+        )
+        exclude_var = tk.StringVar(value=", ".join(exclude))
+        ttk.Entry(dialog, textvariable=exclude_var).grid(
+            row=2, column=1, columnspan=2, sticky="ew", padx=8, pady=8
+        )
+        ttk.Label(dialog, text="Overwrite policy").grid(
+            row=3, column=0, sticky="w", padx=12, pady=8
+        )
+        policy_var = tk.StringVar(value="Skip unchanged")
+        policy_values = {
+            "Skip unchanged": "skip_unchanged",
+            "Overwrite all": "overwrite_all",
+            "Skip existing": "skip_existing",
+        }
+        ttk.Combobox(
+            dialog,
+            textvariable=policy_var,
+            values=list(policy_values),
+            state="readonly",
+        ).grid(row=3, column=1, sticky="ew", padx=8, pady=8)
+        ttk.Label(
+            dialog,
+            text="Patterns match relative paths or file names. "
+                 "Remote symlinks are skipped.",
+        ).grid(row=4, column=0, columnspan=3, sticky="w", padx=12, pady=4)
+
+        def accept():
+            destination = destination_var.get().strip()
+            patterns = [
+                value.strip()
+                for value in include_var.get().split(",")
+                if value.strip()
+            ]
+            excluded = [
+                value.strip()
+                for value in exclude_var.get().split(",")
+                if value.strip()
+            ]
+            if not destination:
+                messagebox.showerror(
+                    "Destination required",
+                    "Choose a local destination directory.",
+                    parent=dialog,
+                )
+                return
+            if not patterns:
+                messagebox.showerror(
+                    "Include pattern required",
+                    "At least one include pattern is required.",
+                    parent=dialog,
+                )
+                return
+            result.update({
+                "destination": Path(destination),
+                "include": patterns,
+                "exclude": excluded,
+                "overwrite_policy": policy_values[policy_var.get()],
+            })
+            dialog.destroy()
+
+        buttons = ttk.Frame(dialog)
+        buttons.grid(row=5, column=0, columnspan=3, sticky="e", padx=12, pady=12)
+        ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(buttons, text="Download", command=accept).pack(side=tk.RIGHT)
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        return result or None
+
+    def _start_retrieval(self, job_id, options, only_files=None):
+        if self.busy:
+            self.status_var.set("Another operation is still running.")
+            return
+        record = self.store.load(job_id)
+        if record is None:
+            messagebox.showerror(
+                "Job record missing", "The local job record no longer exists."
+            )
+            return
+        self.retrieval_cancel = threading.Event()
+        self.current_retrieval = {
+            "job_id": job_id,
+            "options": options,
+            "only_files": only_files,
+        }
+        self.cancel_retrieval_button.configure(state=tk.NORMAL)
+        self.retrieval_progress_bar.configure(maximum=1, value=0)
+        self.retrieval_progress_var.set("Preparing remote file list...")
+
+        def operation():
+            return retrieve_workdir(
+                self.connection,
+                record.hpc_workdir,
+                options["destination"],
+                include_patterns=options["include"],
+                exclude_patterns=options["exclude"],
+                overwrite_policy=options["overwrite_policy"],
+                cancel_event=self.retrieval_cancel,
+                only_files=only_files,
+                progress=lambda progress: self.events.put(
+                    ("retrieval_progress", progress)
+                ),
+            )
+
+        self._start_worker("Retrieving job files...", operation)
+
+    def cancel_retrieval(self):
+        if self.retrieval_cancel is not None:
+            self.retrieval_cancel.set()
+            self.retrieval_progress_var.set("Cancellation requested...")
+
     def remove_selected(self):
         job_id = self._selected_job_id()
         if not job_id:
@@ -755,10 +979,29 @@ class SubmitWindow:
                     self.status_var.set(event[1])
                     self._append_log(event[1])
                     continue
+                if event[0] == "retrieval_progress":
+                    progress = event[1]
+                    self.retrieval_progress_bar.configure(
+                        maximum=max(1, progress.files_total),
+                        value=progress.files_done,
+                    )
+                    self.retrieval_progress_var.set(
+                        "{0}/{1} files: {2} ({3:.1f}/{4:.1f} MB)"
+                        .format(
+                            progress.files_done,
+                            progress.files_total,
+                            progress.current_file,
+                            progress.bytes_done / (1024.0 * 1024.0),
+                            progress.bytes_total / (1024.0 * 1024.0),
+                        )
+                    )
+                    continue
                 self.busy = False
                 if event[0] == "error":
+                    self._finish_retrieval_ui()
                     self._handle_error(event[1])
                 else:
+                    self._finish_retrieval_ui()
                     self._handle_result(event[1])
         except queue.Empty:
             pass
@@ -850,11 +1093,79 @@ class SubmitWindow:
                 parent=self.root,
             )
             return
+        if isinstance(result, RetrievalSummary):
+            self._handle_retrieval_result(result)
+            return
         if isinstance(result, str):
             self.status_var.set("Job {0} cancelled.".format(result))
             self.refresh_monitor()
             return
         self.status_var.set("Operation completed.")
+
+    def _handle_retrieval_result(self, summary):
+        retrieval = self.current_retrieval
+        self.current_retrieval = None
+        if retrieval is None:
+            return
+        job_id = retrieval["job_id"]
+        details = (
+            "Downloaded: {0}\nSkipped: {1}\nFailed: {2}\n"
+            "Data downloaded: {3:.2f} MB".format(
+                summary.downloaded,
+                summary.skipped,
+                len(summary.failed),
+                summary.bytes_downloaded / (1024.0 * 1024.0),
+            )
+        )
+        if summary.cancelled:
+            details += "\n\nRetrieval was cancelled."
+        if summary.failed:
+            details += "\n\nFailed files:\n" + "\n".join(summary.failed)
+        if not summary.cancelled and not summary.failed:
+            record = self.store.load(job_id)
+            if record is not None:
+                record.retrieved = True
+                record.retrieved_at = datetime.now().isoformat(timespec="seconds")
+                try:
+                    self.store.save(record)
+                except OSError as exc:
+                    LOGGER.exception("Could not save retrieved state for job %s", job_id)
+                    details += "\n\nFiles downloaded, but the job record could not "
+                    details += "be updated: {0}".format(exc)
+                else:
+                    if job_id in self.last_records:
+                        self.last_records[job_id]["retrieved"] = True
+                    self._populate_monitor()
+        if summary.failed:
+            messagebox.showwarning(
+                "Retrieval partially completed", details, parent=self.root
+            )
+            if messagebox.askyesno(
+                "Retry failed files",
+                "Retry the {0} failed file(s)?".format(len(summary.failed)),
+                parent=self.root,
+            ):
+                self._start_retrieval(
+                    job_id,
+                    retrieval["options"],
+                    only_files=set(summary.failed),
+                )
+                return
+        elif summary.cancelled:
+            messagebox.showinfo("Retrieval cancelled", details, parent=self.root)
+        else:
+            messagebox.showinfo("Retrieval complete", details, parent=self.root)
+        self.status_var.set(
+            "Retrieval cancelled." if summary.cancelled
+            else "Retrieval completed with failures." if summary.failed
+            else "Files retrieved."
+        )
+
+    def _finish_retrieval_ui(self):
+        if self.retrieval_cancel is not None:
+            self.retrieval_cancel = None
+            if hasattr(self, "cancel_retrieval_button"):
+                self.cancel_retrieval_button.configure(state=tk.DISABLED)
 
     def _show_connection_result(self, result):
         home_entries, checks, partitions = result

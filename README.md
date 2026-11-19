@@ -9,8 +9,9 @@ and SFTP for file transfer and remote commands.
 > command wrappers, sbatch script rendering, and atomic local job records.
 > Submit now validates jobs, previews scripts, uploads selected files and
 > submits to Slurm. Monitor refreshes and merges local records with live Slurm
-> status, and can cancel jobs. Log watching/viewing, file retrieval, clone and
-> resubmit, presets, and notifications are still pending.
+> status, can cancel jobs, and can retrieve completed-job files using solver
+> include/exclude patterns and an overwrite policy. Log watching/viewing,
+> clone/resubmit, presets, and notifications are still pending.
 
 ## Requirements
 
@@ -96,10 +97,10 @@ python -m unittest discover -s tests -v
 ```
 
 The detailed requirements and delivery phases are in [project.md](project.md).
-Submission and basic monitoring are implemented, but the end-to-end acceptance
-criteria are not complete. In particular, watch/view logs, recursive retrieval,
-clone/resubmit, per-solver presets, desktop notifications, and the SFTP folder
-picker remain to be implemented.
+Submission, basic monitoring, and recursive retrieval are implemented, but the
+end-to-end acceptance criteria are not complete. In particular, watch/view
+logs, clone/resubmit, per-solver presets, desktop notifications, and the SFTP
+folder picker remain to be implemented.
 
 ## Security
 
