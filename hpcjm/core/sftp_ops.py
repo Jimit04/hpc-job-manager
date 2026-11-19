@@ -108,6 +108,25 @@ def download_file(
             temporary_path.unlink()
 
 
+def remote_child_path(remote_directory: str, relative_path: str) -> str:
+    """Join a safe relative file path to an absolute remote work directory."""
+    root = _require_absolute_remote_path(remote_directory)
+    if (
+        not isinstance(relative_path, str)
+        or not relative_path
+        or relative_path.startswith("/")
+        or "\x00" in relative_path
+        or "\\" in relative_path
+        or any(part in ("", ".", "..") for part in relative_path.split("/"))
+        or posixpath.normpath(relative_path) != relative_path
+    ):
+        raise ValueError("Remote file path must be a normalized relative path.")
+    target = posixpath.join(root, relative_path)
+    if root != "/" and not target.startswith(root + "/"):
+        raise ValueError("Remote file path escapes the work directory.")
+    return target
+
+
 def _require_absolute_remote_path(remote_path: str) -> str:
     if not isinstance(remote_path, str) or not remote_path.startswith("/"):
         raise ValueError("Remote paths must be absolute POSIX paths.")

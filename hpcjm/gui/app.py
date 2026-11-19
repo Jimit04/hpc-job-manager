@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import queue
 import threading
 import tkinter as tk
@@ -15,6 +16,7 @@ from hpcjm.core.jobstore import JobStore
 from hpcjm.core.models import JobSpec
 from hpcjm.core.paths import ensure_app_data_dirs
 from hpcjm.core.retrieval import RetrievalSummary, retrieve_workdir
+from hpcjm.core.sftp_ops import download_file, remote_child_path
 from hpcjm.core.slurm import SlurmClient
 from hpcjm.core.ssh_client import HPCSSHClient, HostKeyVerificationError
 from hpcjm.core.submission import SubmissionError, submit_job
@@ -582,6 +584,12 @@ class SubmitWindow:
         ttk.Button(
             controls, text="Retrieve files", command=self.retrieve_selected
         ).pack(side=tk.LEFT, padx=6)
+        ttk.Button(
+            controls, text="View Slurm log", command=self.view_slurm_log
+        ).pack(side=tk.LEFT, padx=6)
+        ttk.Button(
+            controls, text="View monitor file", command=self.view_monitor_file
+        ).pack(side=tk.LEFT, padx=6)
         self.cancel_retrieval_button = ttk.Button(
             controls,
             text="Cancel retrieval",
@@ -763,6 +771,72 @@ class SubmitWindow:
         if options is None:
             return
         self._start_retrieval(job_id, options)
+
+    def view_slurm_log(self):
+        job_id = self._selected_job_id()
+        if not job_id:
+            messagebox.showinfo("Select a job", "Select a job to view its Slurm log.")
+            return
+        row = self.last_records.get(job_id, {})
+        record = self.store.load(job_id)
+        workdir = row.get("hpc_workdir") or (
+            record.hpc_workdir if record is not None else ""
+        )
+        if not workdir:
+            messagebox.showerror(
+                "Unknown HPC directory",
+                "This job has no known HPC working directory.",
+                parent=self.root,
+            )
+            return
+        remote_name = (
+            record.slurm_out if record is not None and record.slurm_out
+            else "slurm-{0}.out".format(job_id)
+        )
+        self._download_view_file(
+            job_id, workdir, remote_name, "slurm"
+        )
+
+    def view_monitor_file(self):
+        job_id = self._selected_job_id()
+        if not job_id:
+            messagebox.showinfo(
+                "Select a job", "Select a job to view its solver monitor file."
+            )
+            return
+        record = self.store.load(job_id)
+        if record is None or not record.monitor_file:
+            messagebox.showinfo(
+                "Monitor file unavailable",
+                "This job has no local monitor-file path configured.",
+                parent=self.root,
+            )
+            return
+        self._download_view_file(
+            job_id,
+            record.hpc_workdir,
+            record.monitor_file,
+            "monitor",
+        )
+
+    def _download_view_file(self, job_id, workdir, remote_name, label):
+        try:
+            remote_path = remote_child_path(workdir, remote_name)
+        except ValueError as exc:
+            messagebox.showerror(
+                "Invalid remote file path", str(exc), parent=self.root
+            )
+            return
+        safe_job_id = re.sub(r"[^A-Za-z0-9_.-]", "_", job_id)
+        local_path = self.paths["temp"] / (
+            "{0}_{1}_{2}".format(safe_job_id, label, Path(remote_name).name)
+        )
+
+        def operation():
+            download_file(self.connection, remote_path, local_path)
+            return local_path
+
+        self._start_worker("Downloading {0}...".format(label), operation)
 
     def _retrieval_options_dialog(self, record, include, exclude):
         dialog = tk.Toplevel(self.root)
@@ -1092,6 +1166,26 @@ class SubmitWindow:
                 .format(result.job_id),
                 parent=self.root,
             )
+            return
+        if isinstance(result, Path):
+            self.status_var.set("Downloaded {0}".format(result.name))
+            if hasattr(os, "startfile"):
+                try:
+                    os.startfile(str(result))
+                except OSError as exc:
+                    LOGGER.exception("Could not open downloaded file %s", result)
+                    messagebox.showerror(
+                        "Could not open downloaded file",
+                        "{0}\n\nOpen this downloaded copy manually:\n{1}"
+                        .format(exc, result),
+                        parent=self.root,
+                    )
+            else:
+                messagebox.showinfo(
+                    "File downloaded",
+                    "Downloaded file:\n{0}".format(result),
+                    parent=self.root,
+                )
             return
         if isinstance(result, RetrievalSummary):
             self._handle_retrieval_result(result)

@@ -2,7 +2,10 @@
 
 import unittest
 
-from hpcjm.core.sftp_ops import _require_absolute_remote_path
+from hpcjm.core.sftp_ops import (
+    _require_absolute_remote_path,
+    remote_child_path,
+)
 
 
 class SFTPOperationTests(unittest.TestCase):
@@ -14,6 +17,16 @@ class SFTPOperationTests(unittest.TestCase):
 
     def test_normalizes_absolute_posix_path(self):
         self.assertEqual(_require_absolute_remote_path("/work//case"), "/work/case")
+
+    def test_builds_safe_child_paths_and_rejects_escape_paths(self):
+        self.assertEqual(
+            remote_child_path("/work/job", "logs/solver.monitor"),
+            "/work/job/logs/solver.monitor",
+        )
+        for path in ("/etc/passwd", "../outside", "logs/../outside", r"..\outside"):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    remote_child_path("/work/job", path)
 
 
 if __name__ == "__main__":
