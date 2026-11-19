@@ -1,0 +1,22 @@
+#!/bin/bash
+#SBATCH --job-name={{ job_name }}
+#SBATCH --partition={{ partition }}
+#SBATCH --nodes={{ nodes }}
+#SBATCH --ntasks-per-node={{ tasks_per_node }}
+#SBATCH --cpus-per-task={{ threads }}
+#SBATCH --output=slurm-%j.out
+#SBATCH --error=slurm-%j.err
+
+cd -- {{ hpc_workdir }} || exit 1
+
+export OMP_NUM_THREADS={{ threads }}
+
+{% for line in env_setup %}
+{{ line }}
+{% endfor %}
+
+echo "Job $SLURM_JOB_ID started on $(hostname) at $(date)"
+{{ command }}
+rc=$?
+echo "Job $SLURM_JOB_ID finished with exit code $rc at $(date)"
+exit $rc

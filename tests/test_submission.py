@@ -1,0 +1,105 @@
+"""Tests for end-to-end job submission orchestration."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hpcjm.core.jobstore import JobStore
+from hpcjm.core.models import JobSpec
+from hpcjm.core.slurm import SlurmError
+from hpcjm.core.submission import SubmissionError, submit_job
+
+
+class FakeConnection:
+    def __init__(self, result):
+        self.result = result
+        self.connected = False
+        self.commands = []
+
+    def connect(self):
+        self.connected = True
+
+    def run(self, command):
+        self.commands.append(command)
+        return self.result
+
+
+class SubmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name)
+        self.local_dir = self.root / "work"
+        self.local_dir.mkdir()
+        self.input_file = self.local_dir / "case.py"
+        self.input_file.write_text("print('ok')\n", encoding="utf-8")
+        self.paths = {
+            "temp": self.root / "temp",
+        }
+        self.paths["temp"].mkdir()
+        self.store = JobStore(self.root / "jobs", self.root / "scripts")
+        self.config = {
+            "_paths": self.paths,
+            "partitions": [
+                {"name": "partition", "cores_per_node": 4, "max_nodes": 2}
+            ],
+            "solvers": {
+                "python": {
+                    "versions": {
+                        "3.11": {
+                            "executable": "python",
+                            "env_setup": [],
+                        }
+                    },
+                    "input_extensions": [".py"],
+                    "command_template": "{executable} {input_file}",
+                    "monitor_file": "",
+                }
+            },
+        }
+        self.spec = JobSpec(
+            job_name="case",
+            solver="python",
+            solver_version="3.11",
+            partition="partition",
+            nodes=1,
+            tasks_per_node=2,
+            threads=2,
+            local_workdir=self.local_dir,
+            hpc_workdir="/home/user/case",
+            input_files=[self.input_file],
+            main_input_file=self.input_file,
+        )
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def test_submit_uploads_files_and_saves_job_record(self):
+        connection = FakeConnection((0, "45678\n", ""))
+        with patch("hpcjm.core.submission.make_directory_tree") as make_dirs, \
+                patch("hpcjm.core.submission.upload_file") as upload:
+            record = submit_job(
+                self.spec, self.config, connection, self.store
+            )
+
+        make_dirs.assert_called_once_with(connection, "/home/user/case")
+        self.assertEqual(upload.call_count, 2)
+        self.assertEqual(record.job_id, "45678")
+        self.assertEqual(record.command, "python case.py")
+        self.assertEqual(self.store.load("45678").job_name, "case")
+        self.assertTrue((self.root / "scripts" / "45678.sbatch").exists())
+
+    def test_sbatch_error_preserves_troubleshooting_script(self):
+        connection = FakeConnection((1, "", "invalid partition"))
+        with patch("hpcjm.core.submission.make_directory_tree"), \
+                patch("hpcjm.core.submission.upload_file"):
+            with self.assertRaises(SubmissionError) as context:
+                submit_job(self.spec, self.config, connection, self.store)
+
+        self.assertIn("invalid partition", str(context.exception))
+        self.assertTrue(context.exception.script_path.exists())
+        self.assertEqual(self.store.load_all(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
