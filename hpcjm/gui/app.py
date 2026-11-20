@@ -396,7 +396,7 @@ class SubmitWindow:
             self.main_file_var.set(values[0] if values else "")
 
     def _solver_changed(self, *_):
-        if not hasattr(self, "version_combo"):
+        if not hasattr(self, "version_combo") or not self.version_combo.winfo_exists():
             return
         solver = self.config["solvers"].get(self.solver_var.get(), {})
         versions = list(solver.get("versions", {}).keys())
