@@ -39,6 +39,13 @@ python hpc_submit.py
 python hpc_monitor.py
 ```
 
+If another desktop application's Python environment is used to launch
+`hpcjm_runner.py`, the runner starts the Monitor in a separate Python process.
+Closing the Monitor exits that child process without closing the host
+application. If the host's `sys.executable` is not a regular Python executable,
+set `HPCJM_PYTHON` to the Python executable where this project's dependencies
+are installed.
+
 On first launch, the application creates
 `%APPDATA%\HPCJobManager\` with its config, logs, jobs, scripts, presets,
 cache, and temporary-download directories. It also writes `config.yaml`.

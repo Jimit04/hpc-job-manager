@@ -68,7 +68,14 @@ def run(mode: str) -> None:
     root.protocol("WM_DELETE_WINDOW", app.close)
     if mode == "monitor":
         app.show_monitor()
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        connection.close()
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
 
 
 def _configure_logging(log_directory: Path) -> logging.Logger:
@@ -1379,6 +1386,7 @@ class SubmitWindow:
             )
             return
         self.connection.close()
+        self.root.quit()
         self.root.destroy()
 
 
