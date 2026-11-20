@@ -1,6 +1,10 @@
 """Tests for SFTP path validation."""
 
 import unittest
+import stat
+from contextlib import contextmanager
+
+import paramiko
 
 from hpcjm.core.sftp_ops import (
     _require_absolute_remote_path,
@@ -27,6 +31,30 @@ class SFTPOperationTests(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(ValueError):
                     remote_child_path("/work/job", path)
+
+    def test_list_directory_returns_folders_before_files(self):
+        class FakeSFTP:
+            def listdir_attr(self, remote_path):
+                directory = paramiko.SFTPAttributes()
+                directory.filename = "subdir"
+                directory.st_mode = stat.S_IFDIR | 0o755
+                file_entry = paramiko.SFTPAttributes()
+                file_entry.filename = "output.txt"
+                file_entry.st_mode = stat.S_IFREG | 0o644
+                return [file_entry, directory]
+
+        class FakeConnection:
+            @contextmanager
+            def open_sftp(self):
+                yield FakeSFTP()
+
+        from hpcjm.core.sftp_ops import list_directory
+
+        entries = list_directory(FakeConnection(), "/work")
+
+        self.assertEqual([entry.filename for entry in entries], [
+            "subdir", "output.txt"
+        ])
 
 
 if __name__ == "__main__":

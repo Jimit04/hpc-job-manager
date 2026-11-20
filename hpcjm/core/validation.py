@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+import logging
 
 from hpcjm.core.models import JobSpec
 
@@ -61,6 +62,8 @@ def validate_job_spec(
     else:
         max_nodes = partition.get("max_nodes", 0)
         cores_per_node = partition.get("cores_per_node", 0)
+        logging.debug(
+            "Partition %s: max_nodes=%s, cores_per_node=%s",)
         if not _positive_integer(max_nodes) or not _positive_integer(cores_per_node):
             result.errors.append("Selected partition has invalid resource limits.")
         if not _positive_integer(spec.nodes):

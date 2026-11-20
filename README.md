@@ -11,8 +11,9 @@ and SFTP for file transfer and remote commands.
 > submits to Slurm. Monitor refreshes and merges local records with live Slurm
 > status, can cancel jobs, and can retrieve completed-job files using solver
 > include/exclude patterns and an overwrite policy. It can download and open
-> Slurm output and solver monitor files. Live log watching, clone/resubmit,
-> presets, and notifications are still pending.
+> Slurm output and solver monitor files. Submit includes an SFTP directory
+> browser for selecting and creating remote work directories. Live log
+> watching, clone/resubmit, presets, and notifications are still pending.
 
 ## Requirements
 
@@ -98,11 +99,11 @@ python -m unittest discover -s tests -v
 ```
 
 The detailed requirements and delivery phases are in [project.md](project.md).
-Submission, basic monitoring, recursive retrieval, and static log/monitor-file
-viewing are implemented, but the end-to-end acceptance criteria are not
-complete. In particular, live log watching, clone/resubmit, per-solver
-presets, desktop notifications, and the SFTP folder picker remain to be
-implemented.
+Submission, basic monitoring, recursive retrieval, static log/monitor-file
+viewing, and the SFTP work-directory browser are implemented, but the
+end-to-end acceptance criteria are not complete. In particular, live log
+watching, clone/resubmit, per-solver presets, and desktop notifications remain
+to be implemented.
 
 ## Security
 
