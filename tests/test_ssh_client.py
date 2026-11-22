@@ -1,5 +1,6 @@
 """Tests for explicit SSH host-key trust."""
 
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,60 @@ from hpcjm.core.ssh_client import (
 
 
 class SSHClientTests(unittest.TestCase):
+    def test_sftp_contexts_use_independent_concurrent_channels(self):
+        class FakeTransport:
+            @staticmethod
+            def is_active():
+                return True
+
+        class FakeSFTP:
+            def __init__(self, client):
+                self.client = client
+
+            def close(self):
+                with self.client.lock:
+                    self.client.active -= 1
+
+        class FakeClient:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.active = 0
+                self.max_active = 0
+
+            @staticmethod
+            def get_transport():
+                return FakeTransport()
+
+            def open_sftp(self):
+                with self.lock:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                return FakeSFTP(self)
+
+        client = HPCSSHClient(
+            {"host": "10.0.0.5", "port": 22, "username": "user"},
+            Path("unused-known-hosts"),
+        )
+        fake_client = FakeClient()
+        client._client = fake_client
+        barrier = threading.Barrier(2)
+
+        def hold_channel():
+            with client.open_sftp():
+                barrier.wait(timeout=3)
+
+        workers = [
+            threading.Thread(target=hold_channel),
+            threading.Thread(target=hold_channel),
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=4)
+
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertEqual(fake_client.max_active, 2)
+
     def test_first_host_key_is_saved_only_after_explicit_trust(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             known_hosts = Path(temporary_directory) / "known_hosts"

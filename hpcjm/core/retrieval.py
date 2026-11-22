@@ -7,9 +7,12 @@ import posixpath
 import stat
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional, Set
+
+from hpcjm.core.sftp_ops import MAX_PARALLEL_TRANSFERS
 
 
 LOGGER = logging.getLogger("hpcjm")
@@ -85,86 +88,132 @@ def retrieve_workdir(
             only_files,
             selected_files,
         )
-        total_bytes = sum(max(0, int(entry.st_size or 0)) for _, _, entry in selected_files)
+        total_bytes = sum(
+            max(0, int(entry.st_size or 0))
+            for _, _, entry in selected_files
+        )
         total_files = len(selected_files)
-        completed_bytes = 0
+        progress_lock = threading.Lock()
+        progress_state = {
+            "files_done": 0,
+            "bytes_done": 0,
+            "active_bytes": {},
+        }
 
-        for index, (remote_path, relative_path, entry) in enumerate(
-            selected_files, 1
-        ):
+        def report_transfer(relative_path, transferred):
+            if progress is None:
+                return
+            with progress_lock:
+                progress_state["active_bytes"][relative_path] = transferred
+                bytes_done = (
+                    progress_state["bytes_done"]
+                    + sum(progress_state["active_bytes"].values())
+                )
+                files_done = progress_state["files_done"]
+            _report_progress(
+                progress,
+                relative_path,
+                files_done,
+                total_files,
+                bytes_done,
+                total_bytes,
+            )
+
+        def finish_file(relative_path, expected_size):
+            with progress_lock:
+                progress_state["active_bytes"].pop(relative_path, None)
+                progress_state["files_done"] += 1
+                progress_state["bytes_done"] += expected_size
+                files_done = progress_state["files_done"]
+                bytes_done = progress_state["bytes_done"]
+            _report_progress(
+                progress,
+                relative_path,
+                files_done,
+                total_files,
+                bytes_done,
+                total_bytes,
+            )
+
+        def download_one(remote_path, relative_path, entry):
             if _is_cancelled(cancel_event):
-                summary.cancelled = True
-                break
+                return "cancelled", 0, 0
+            target = _destination_path(destination_root, relative_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            expected_size = max(0, int(entry.st_size or 0))
+            if _should_skip(target, entry, overwrite_policy):
+                return "skipped", 0, expected_size
+            temporary_path = None
+            transferred = [0]
             try:
-                target = _destination_path(destination_root, relative_path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if _should_skip(target, entry, overwrite_policy):
-                    summary.skipped += 1
-                    completed_bytes += max(0, int(entry.st_size or 0))
-                    _report_progress(
-                        progress, relative_path, index, total_files,
-                        completed_bytes, total_bytes,
-                    )
-                    continue
-                transferred = [0]
-                temporary_path = None
-                try:
-                    with tempfile.NamedTemporaryFile(
-                        prefix=target.name + ".",
-                        suffix=".part",
-                        dir=str(target.parent),
-                        delete=False,
-                    ) as temporary_file:
-                        temporary_path = Path(temporary_file.name)
-                    expected_size = max(0, int(entry.st_size or 0))
-
+                with tempfile.NamedTemporaryFile(
+                    prefix=target.name + ".",
+                    suffix=".part",
+                    dir=str(target.parent),
+                    delete=False,
+                ) as temporary_file:
+                    temporary_path = Path(temporary_file.name)
+                with connection.open_sftp() as sftp:
                     def transfer_progress(done, total):
                         if _is_cancelled(cancel_event):
                             raise RetrievalCancelled()
-                        transferred[0] = done
-                        _report_progress(
-                            progress,
-                            relative_path,
-                            index,
-                            total_files,
-                            completed_bytes + done,
-                            total_bytes,
-                        )
+                        transferred[0] = min(done, total)
+                        report_transfer(relative_path, done)
 
-                    sftp.get(remote_path, str(temporary_path), callback=transfer_progress)
-                    if _is_cancelled(cancel_event):
-                        raise RetrievalCancelled()
-                    modified_time = getattr(entry, "st_mtime", None)
-                    if modified_time is not None:
-                        accessed_time = getattr(entry, "st_atime", modified_time)
-                        os.utime(
-                            str(temporary_path),
-                            (accessed_time, modified_time),
-                        )
-                    os.replace(str(temporary_path), str(target))
-                    temporary_path = None
-                    summary.downloaded += 1
-                    actual_size = transferred[0] or expected_size
-                    summary.bytes_downloaded += actual_size
-                    completed_bytes += expected_size
-                finally:
-                    if temporary_path is not None and temporary_path.exists():
-                        temporary_path.unlink()
-                _report_progress(
-                    progress, relative_path, index, total_files,
-                    completed_bytes, total_bytes,
+                    sftp.get(
+                        remote_path,
+                        str(temporary_path),
+                        callback=transfer_progress,
+                    )
+                if _is_cancelled(cancel_event):
+                    raise RetrievalCancelled()
+                modified_time = getattr(entry, "st_mtime", None)
+                if modified_time is not None:
+                    accessed_time = getattr(entry, "st_atime", modified_time)
+                    os.utime(
+                        str(temporary_path),
+                        (accessed_time, modified_time),
+                    )
+                os.replace(str(temporary_path), str(target))
+                temporary_path = None
+                return (
+                    "downloaded",
+                    transferred[0] or expected_size,
+                    expected_size,
                 )
-            except RetrievalCancelled:
-                summary.cancelled = True
-                break
-            except Exception:
-                LOGGER.exception("Could not retrieve remote file %s", relative_path)
-                summary.failed.append(relative_path)
-                completed_bytes += max(0, int(entry.st_size or 0))
-                _report_progress(
-                    progress, relative_path, index, total_files,
-                    completed_bytes, total_bytes,
-                )
+            finally:
+                if temporary_path is not None and temporary_path.exists():
+                    temporary_path.unlink()
+
+        with ThreadPoolExecutor(
+            max_workers=min(MAX_PARALLEL_TRANSFERS, max(1, total_files))
+        ) as executor:
+            futures = {
+                executor.submit(download_one, remote_path, relative_path, entry):
+                    (relative_path, max(0, int(entry.st_size or 0)))
+                for remote_path, relative_path, entry in selected_files
+            }
+            for future in as_completed(futures):
+                relative_path, expected_size = futures[future]
+                try:
+                    outcome, bytes_downloaded, accounted_size = future.result()
+                    if outcome == "cancelled":
+                        summary.cancelled = True
+                        continue
+                    if outcome == "skipped":
+                        summary.skipped += 1
+                    else:
+                        summary.downloaded += 1
+                        summary.bytes_downloaded += bytes_downloaded
+                    finish_file(relative_path, accounted_size)
+                except RetrievalCancelled:
+                    summary.cancelled = True
+                except Exception:
+                    LOGGER.exception(
+                        "Could not retrieve remote file %s", relative_path
+                    )
+                    summary.failed.append(relative_path)
+                    finish_file(relative_path, expected_size)
 
     return summary
 

@@ -2,7 +2,10 @@
 
 import unittest
 import stat
+import threading
 from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
 
 import paramiko
 
@@ -11,6 +14,7 @@ from hpcjm.core.sftp_ops import (
     create_directory,
     get_remote_home_directory,
     remote_child_path,
+    upload_files,
 )
 
 
@@ -87,6 +91,29 @@ class SFTPOperationTests(unittest.TestCase):
 
         with self.assertRaises(FileExistsError):
             create_directory(FakeConnection(), "/home/user/job")
+
+    def test_upload_files_runs_multiple_transfers_concurrently(self):
+        barrier = threading.Barrier(2)
+        progress = []
+
+        def fake_upload(_connection, _local_path, _remote_path):
+            barrier.wait(timeout=3)
+
+        transfers = [
+            (Path("first.dat"), "/work/first.dat"),
+            (Path("second.dat"), "/work/second.dat"),
+        ]
+        with patch("hpcjm.core.sftp_ops.upload_file", side_effect=fake_upload):
+            upload_files(
+                object(),
+                transfers,
+                progress=lambda path, done, total: progress.append(
+                    (path.name, done, total)
+                ),
+            )
+
+        self.assertEqual(len(progress), 2)
+        self.assertEqual({item[2] for item in progress}, {2})
 
 
 if __name__ == "__main__":

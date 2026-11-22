@@ -10,7 +10,8 @@ and SFTP for file transfer and remote commands.
 > Submit now validates jobs, previews scripts, uploads selected files and
 > submits to Slurm. Monitor refreshes and merges local records with live Slurm
 > status, can cancel jobs, and can retrieve completed-job files using solver
-> include/exclude patterns and an overwrite policy. It can download and open
+> include/exclude patterns and an overwrite policy. Upload and retrieval run
+> up to four file transfers concurrently. It can download and open
 > Slurm output and solver monitor files; solver monitor files refresh every five
 > seconds while watched. Submit includes an SFTP directory
 > browser for selecting and creating remote work directories. Live log

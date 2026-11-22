@@ -14,8 +14,10 @@ from hpcjm.core.sftp_ops import (
     create_directory,
     get_remote_home_directory,
     make_directory_tree,
+    MAX_PARALLEL_TRANSFERS,
     remote_child_path,
     upload_file,
+    upload_files,
 )
 from hpcjm.core.slurm import SlurmClient, SlurmError
 from hpcjm.core.validation import remote_relative_path, validate_job_spec
@@ -95,18 +97,27 @@ def submit_job(
         else:
             make_directory_tree(connection, job_workdir)
         local_root = Path(spec.local_workdir)
-        files = list(spec.input_files)
-        total_files = len(files) + 1
-        for index, local_file in enumerate(files, 1):
+        transfers = []
+        for local_file in spec.input_files:
             relative = remote_relative_path(Path(local_file), local_root)
             remote_file = posixpath.join(job_workdir, relative)
-            report("Uploading {0} ({1}/{2})".format(
-                Path(local_file).name, index, total_files
-            ))
-            upload_file(connection, Path(local_file), remote_file)
-
+            transfers.append((Path(local_file), remote_file))
         script_name = spec.job_name + ".sbatch"
         remote_script = posixpath.join(job_workdir, script_name)
+
+        def report_upload(local_path, completed, total):
+            report(
+                "Uploaded {0} ({1}/{2})".format(
+                    local_path.name, completed, total
+                )
+            )
+
+        if transfers:
+            report(
+                "Uploading {0} input file(s) with up to {1} transfers at a time..."
+                .format(len(transfers), MAX_PARALLEL_TRANSFERS)
+            )
+            upload_files(connection, transfers, progress=report_upload)
         report("Uploading batch script...")
         upload_file(connection, temporary_script, remote_script)
 

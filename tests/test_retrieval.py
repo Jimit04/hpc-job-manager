@@ -1,6 +1,7 @@
 """Tests for recursive, filtered HPC work-directory retrieval."""
 
 import stat
+import threading
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ class FakeSFTP:
             "/remote/sub/ignored.tmp": b"temporary",
         }
         self.symlinks = {"/remote/link.txt"}
+        self.transfer_barrier = None
 
     def _attributes(self, path, name=None):
         attributes = paramiko.SFTPAttributes()
@@ -53,6 +55,8 @@ class FakeSFTP:
     def get(self, remote_path, local_path, callback=None):
         if remote_path not in self.files:
             raise FileNotFoundError(remote_path)
+        if self.transfer_barrier is not None:
+            self.transfer_barrier.wait(timeout=3)
         contents = self.files[remote_path]
         with open(local_path, "wb") as target:
             target.write(contents)
@@ -102,6 +106,19 @@ class RetrievalTests(unittest.TestCase):
         )
         self.assertFalse((self.destination / "sub" / "ignored.tmp").exists())
         self.assertFalse((self.destination / "link.txt").exists())
+
+    def test_downloads_multiple_files_concurrently(self):
+        self.connection.sftp.transfer_barrier = threading.Barrier(2)
+        summary = retrieve_workdir(
+            self.connection,
+            "/remote",
+            self.destination,
+            include_patterns=["*"],
+            exclude_patterns=["*.tmp"],
+        )
+
+        self.assertEqual(summary.downloaded, 2)
+        self.assertEqual(summary.failed, [])
 
     def test_skip_existing_and_overwrite_all_policies(self):
         self.destination.mkdir(parents=True)

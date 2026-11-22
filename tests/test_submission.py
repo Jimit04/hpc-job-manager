@@ -92,13 +92,27 @@ class SubmissionTests(unittest.TestCase):
     def test_submit_uploads_files_and_saves_job_record(self):
         connection = FakeConnection((0, "45678\n", ""))
         with patch("hpcjm.core.submission.make_directory_tree") as make_dirs, \
-                patch("hpcjm.core.submission.upload_file") as upload:
+                patch("hpcjm.core.submission.upload_files") as upload, \
+                patch("hpcjm.core.submission.upload_file") as upload_script:
             record = submit_job(
                 self.spec, self.config, connection, self.store
             )
 
         make_dirs.assert_called_once_with(connection, "/home/user/case")
-        self.assertEqual(upload.call_count, 3)
+        upload.assert_called_once()
+        self.assertEqual(len(upload.call_args.args[1]), 2)
+        self.assertEqual(
+            {str(local) for local, _remote in upload.call_args.args[1]},
+            {
+                str(self.input_file),
+                str(self.second_input_file),
+            },
+        )
+        upload_script.assert_called_once_with(
+            connection,
+            self.paths["temp"] / "case.sbatch",
+            "/home/user/case/case.sbatch",
+        )
         self.assertEqual(record.job_id, "45678")
         self.assertEqual(record.command, "python case.py")
         self.assertEqual(
@@ -111,6 +125,7 @@ class SubmissionTests(unittest.TestCase):
     def test_sbatch_error_preserves_troubleshooting_script(self):
         connection = FakeConnection((1, "", "invalid partition"))
         with patch("hpcjm.core.submission.make_directory_tree"), \
+                patch("hpcjm.core.submission.upload_files"), \
                 patch("hpcjm.core.submission.upload_file"):
             with self.assertRaises(SubmissionError) as context:
                 submit_job(self.spec, self.config, connection, self.store)
@@ -123,6 +138,7 @@ class SubmissionTests(unittest.TestCase):
         self.spec.hpc_workdir = ""
         connection = FakeConnection((0, "45679\n", ""))
         with patch("hpcjm.core.submission.create_directory") as make_dirs, \
+                patch("hpcjm.core.submission.upload_files"), \
                 patch("hpcjm.core.submission.upload_file"):
             record = submit_job(
                 self.spec, self.config, connection, self.store

@@ -5,13 +5,17 @@ import os
 import posixpath
 import stat
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional, Tuple
 
 import paramiko
 
+from hpcjm.core.ssh_client import HostKeyVerificationError
+
 
 ProgressCallback = Optional[Callable[[int, int], None]]
+MAX_PARALLEL_TRANSFERS = 4
 
 
 def list_directory(connection, remote_path: str) -> List[paramiko.SFTPAttributes]:
@@ -89,6 +93,64 @@ def upload_file(
     make_directory_tree(connection, parent)
     with connection.open_sftp() as sftp:
         sftp.put(str(source), target, callback=callback, confirm=True)
+
+
+def upload_files(
+    connection,
+    transfers: Iterable[Tuple[Path, str]],
+    progress: Optional[Callable[[Path, int, int], None]] = None,
+    max_workers: int = MAX_PARALLEL_TRANSFERS,
+) -> None:
+    """Upload multiple files concurrently, reporting each completed file."""
+    jobs = [
+        (Path(local_path), _require_absolute_remote_path(remote_path))
+        for local_path, remote_path in transfers
+    ]
+    if not jobs:
+        return
+    if max_workers < 1:
+        raise ValueError("max_workers must be positive.")
+    remote_paths = [remote_path for _, remote_path in jobs]
+    if len(set(remote_paths)) != len(remote_paths):
+        raise ValueError("Each concurrent upload must have a unique remote path.")
+
+    def transfer(local_path, remote_path):
+        try:
+            upload_file(connection, local_path, remote_path)
+        except HostKeyVerificationError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(
+                "Could not upload {0} to {1}: {2}".format(
+                    local_path, remote_path, exc
+                )
+            ) from exc
+        return local_path
+
+    failures = []
+    completed = 0
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(jobs))) as executor:
+        futures = {
+            executor.submit(transfer, local_path, remote_path): local_path
+            for local_path, remote_path in jobs
+        }
+        for future in as_completed(futures):
+            try:
+                local_path = future.result()
+            except HostKeyVerificationError:
+                raise
+            except Exception as exc:
+                failures.append(str(exc))
+                continue
+            completed += 1
+            if progress is not None:
+                progress(local_path, completed, len(jobs))
+
+    if failures:
+        raise RuntimeError(
+            "One or more files could not be uploaded:\n- "
+            + "\n- ".join(failures)
+        )
 
 
 def download_file(

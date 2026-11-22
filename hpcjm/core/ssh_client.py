@@ -199,16 +199,16 @@ class HPCSSHClient:
 
     @contextmanager
     def open_sftp(self) -> Iterator[paramiko.SFTPClient]:
-        """Open a serialized SFTP session and close it when the operation ends."""
+        """Open an independent SFTP channel and close it when the operation ends."""
         with self._lock:
             self.connect()
             if self._client is None:
                 raise RuntimeError("SSH connection was not established.")
             session = self._client.open_sftp()
-            try:
-                yield session
-            finally:
-                session.close()
+        try:
+            yield session
+        finally:
+            session.close()
 
     def run(self, command: str, timeout: Optional[int] = None):
         """Run a command through a login shell and return status/stdout/stderr."""
