@@ -2,6 +2,7 @@
 
 import logging
 import posixpath
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict
@@ -9,7 +10,13 @@ from typing import Any, Dict
 from hpcjm.core.jobscript import build_command, render_job_script
 from hpcjm.core.jobstore import JobStore
 from hpcjm.core.models import JobRecord, JobSpec
-from hpcjm.core.sftp_ops import make_directory_tree, upload_file
+from hpcjm.core.sftp_ops import (
+    create_directory,
+    get_remote_home_directory,
+    make_directory_tree,
+    remote_child_path,
+    upload_file,
+)
 from hpcjm.core.slurm import SlurmClient, SlurmError
 from hpcjm.core.validation import remote_relative_path, validate_job_spec
 
@@ -41,7 +48,28 @@ def submit_job(
     progress=None,
 ) -> JobRecord:
     """Validate, upload and submit a job, then persist its local record."""
+
+    def report(message: str) -> None:
+        if progress is not None:
+            progress(message)
+
     validation = validate_job_spec(spec, config)
+    if validation.errors:
+        raise SubmissionError(
+            "validation",
+            "Submission blocked:\n- " + "\n- ".join(validation.errors),
+        )
+    job_workdir = spec.hpc_workdir
+    create_new_workdir = not job_workdir
+    if not job_workdir:
+        report_message = "Connecting to determine the HPC home directory..."
+        if progress is not None:
+            progress(report_message)
+        connection.connect()
+        remote_home = get_remote_home_directory(connection)
+        job_workdir = remote_child_path(remote_home, spec.job_name)
+    effective_spec = replace(spec, hpc_workdir=job_workdir)
+    validation = validate_job_spec(effective_spec, config)
     if validation.errors:
         raise SubmissionError(
             "validation",
@@ -49,7 +77,7 @@ def submit_job(
         )
     solver = config["solvers"][spec.solver]
     version = solver["versions"][spec.solver_version]
-    script = render_job_script(spec, solver, version)
+    script = render_job_script(effective_spec, solver, version)
     command = build_command(spec, solver, version)
     temporary_script = Path(config["_paths"]["temp"]) / (
         spec.job_name + ".sbatch"
@@ -58,34 +86,33 @@ def submit_job(
         script_file.write(script)
     preserve_temporary_script = False
 
-    def report(message: str) -> None:
-        if progress is not None:
-            progress(message)
-
     try:
         report("Connecting to HPC...")
         connection.connect()
         report("Creating remote work directory...")
-        make_directory_tree(connection, spec.hpc_workdir)
+        if create_new_workdir:
+            create_directory(connection, job_workdir)
+        else:
+            make_directory_tree(connection, job_workdir)
         local_root = Path(spec.local_workdir)
-        files = list(spec.input_files) + list(spec.additional_files)
+        files = list(spec.input_files)
         total_files = len(files) + 1
         for index, local_file in enumerate(files, 1):
             relative = remote_relative_path(Path(local_file), local_root)
-            remote_file = posixpath.join(spec.hpc_workdir, relative)
+            remote_file = posixpath.join(job_workdir, relative)
             report("Uploading {0} ({1}/{2})".format(
                 Path(local_file).name, index, total_files
             ))
             upload_file(connection, Path(local_file), remote_file)
 
         script_name = spec.job_name + ".sbatch"
-        remote_script = posixpath.join(spec.hpc_workdir, script_name)
+        remote_script = posixpath.join(job_workdir, script_name)
         report("Uploading batch script...")
         upload_file(connection, temporary_script, remote_script)
 
         report("Submitting job to Slurm...")
         try:
-            job_id = SlurmClient(connection).submit(spec.hpc_workdir, script_name)
+            job_id = SlurmClient(connection).submit(job_workdir, script_name)
         except Exception as exc:
             preserve_temporary_script = True
             details = str(exc)
@@ -103,10 +130,6 @@ def submit_job(
         input_names = [
             remote_relative_path(Path(path), local_root)
             for path in spec.input_files
-        ]
-        additional_names = [
-            remote_relative_path(Path(path), local_root)
-            for path in spec.additional_files
         ]
         monitor_template = solver.get("monitor_file", "")
         monitor_values = {
@@ -149,13 +172,12 @@ def submit_job(
             threads=spec.threads,
             command=command,
             local_workdir=str(spec.local_workdir),
-            hpc_workdir=spec.hpc_workdir,
+            hpc_workdir=job_workdir,
             input_files=input_names,
             main_input_file=(
                 remote_relative_path(spec.main_input_file, local_root)
                 if spec.main_input_file else ""
             ),
-            additional_files=additional_names,
             monitor_file=monitor_file,
             slurm_out="slurm-{0}.out".format(job_id),
             slurm_err="slurm-{0}.err".format(job_id),

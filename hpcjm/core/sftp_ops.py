@@ -28,6 +28,16 @@ def list_directory(connection, remote_path: str) -> List[paramiko.SFTPAttributes
     )
 
 
+def get_remote_home_directory(connection) -> str:
+    """Return the connected account's absolute home directory from SFTP."""
+    with connection.open_sftp() as sftp:
+        home = sftp.normalize(".")
+    normalized = _require_absolute_remote_path(home)
+    if normalized != home:
+        raise ValueError("SFTP server returned a non-normalized home directory.")
+    return normalized
+
+
 def make_directory_tree(connection, remote_path: str) -> None:
     """Create an absolute POSIX directory path, failing on non-directory parts."""
     normalized = _require_absolute_remote_path(remote_path)
@@ -53,6 +63,15 @@ def make_directory_tree(connection, remote_path: str) -> None:
             else:
                 if not stat.S_ISDIR(attributes.st_mode):
                     raise NotADirectoryError(current)
+
+
+def create_directory(connection, remote_path: str) -> None:
+    """Create exactly one new remote directory; fail if it already exists."""
+    normalized = _require_absolute_remote_path(remote_path)
+    if normalized == "/":
+        raise ValueError("The remote root directory cannot be created as a job folder.")
+    with connection.open_sftp() as sftp:
+        sftp.mkdir(normalized)
 
 
 def upload_file(

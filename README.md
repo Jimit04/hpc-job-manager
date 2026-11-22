@@ -11,7 +11,8 @@ and SFTP for file transfer and remote commands.
 > submits to Slurm. Monitor refreshes and merges local records with live Slurm
 > status, can cancel jobs, and can retrieve completed-job files using solver
 > include/exclude patterns and an overwrite policy. It can download and open
-> Slurm output and solver monitor files. Submit includes an SFTP directory
+> Slurm output and solver monitor files; solver monitor files refresh every five
+> seconds while watched. Submit includes an SFTP directory
 > browser for selecting and creating remote work directories. Live log
 > watching, clone/resubmit, presets, and notifications are still pending.
 
@@ -70,6 +71,12 @@ Preview the generated script or test the SSH/SFTP/Slurm connection before
 submitting. Monitor refreshes on the configured interval and supports job
 cancellation and removing local records.
 
+On the Submit screen, add one or more files under **Input files**, then choose
+the primary file in **Main input**. All files in the Input files list are
+uploaded; **Job name** is editable and defaults to the primary file name.
+If **HPC work directory** is blank when you submit, the app creates a new
+directory named after the job under your HPC account's home directory.
+
 ## Configuration
 
 The YAML config follows the schema and solver examples in [project.md](project.md).
@@ -106,8 +113,8 @@ python -m unittest discover -s tests -v
 ```
 
 The detailed requirements and delivery phases are in [project.md](project.md).
-Submission, basic monitoring, recursive retrieval, static log/monitor-file
-viewing, and the SFTP work-directory browser are implemented, but the
+Submission, basic monitoring, recursive retrieval, static Slurm log viewing,
+five-second monitor-file watching, and the SFTP work-directory browser are implemented, but the
 end-to-end acceptance criteria are not complete. In particular, live log
 watching, clone/resubmit, per-solver presets, and desktop notifications remain
 to be implemented.

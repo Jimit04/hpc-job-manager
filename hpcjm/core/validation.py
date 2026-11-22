@@ -45,9 +45,10 @@ def validate_job_spec(
     local_workdir = Path(spec.local_workdir)
     if not str(spec.local_workdir) or not local_workdir.is_dir():
         result.errors.append("Local work directory does not exist.")
-    if not _is_safe_absolute_posix_path(spec.hpc_workdir):
+    if spec.hpc_workdir and not _is_safe_absolute_posix_path(spec.hpc_workdir):
         result.errors.append(
-            "HPC work directory must be an absolute POSIX path without '..'."
+            "HPC work directory must be an absolute POSIX path without '..', "
+            "or be left blank to create a job directory under the HPC home."
         )
 
     if solver is None:
@@ -99,7 +100,7 @@ def validate_job_spec(
         if path.is_file():
             existing_input_paths.add(_normalized_local_path(path))
 
-    for source in input_files + list(spec.additional_files):
+    for source in input_files:
         path = Path(source)
         if not path.is_file():
             result.errors.append("File does not exist: {0}".format(path))
@@ -135,7 +136,10 @@ def validate_job_spec(
         else:
             remote_targets[target] = path
 
-    if not JOB_NAME_PATTERN.match(spec.job_name or ""):
+    if (
+        not JOB_NAME_PATTERN.match(spec.job_name or "")
+        or spec.job_name in (".", "..")
+    ):
         result.errors.append(
             "Job name must be 1-64 letters, digits, dots, underscores, or hyphens."
         )

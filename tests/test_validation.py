@@ -47,6 +47,10 @@ class ValidationTests(unittest.TestCase):
             valid = validate_job_spec(spec, config)
             self.assertTrue(valid.is_valid, valid.errors)
 
+            spec.hpc_workdir = ""
+            blank_workdir = validate_job_spec(spec, config)
+            self.assertTrue(blank_workdir.is_valid, blank_workdir.errors)
+
             spec.threads = 3
             invalid = validate_job_spec(spec, config)
             self.assertFalse(invalid.is_valid)
@@ -73,7 +77,7 @@ class ValidationTests(unittest.TestCase):
                 threads=1,
                 local_workdir=workdir,
                 hpc_workdir="/jobs/../unsafe",
-                additional_files=[one, two],
+                input_files=[one, two],
                 custom_command="echo done",
             )
             config = {
@@ -95,7 +99,7 @@ class ValidationTests(unittest.TestCase):
             self.assertTrue(any("absolute POSIX path" in e for e in result.errors))
             self.assertTrue(any("same remote path" in e for e in result.errors))
 
-    def test_main_input_must_be_in_input_files_not_only_additional_files(self):
+    def test_main_input_must_be_in_uploaded_input_files(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             workdir = root / "work"
@@ -112,7 +116,6 @@ class ValidationTests(unittest.TestCase):
                 threads=1,
                 local_workdir=workdir,
                 hpc_workdir="/jobs/safe",
-                additional_files=[main_file],
                 main_input_file=main_file,
             )
             config = {

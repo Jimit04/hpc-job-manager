@@ -18,7 +18,6 @@ class JobSpec:
     hpc_workdir: str
     input_files: List[Path] = field(default_factory=list)
     main_input_file: Optional[Path] = None
-    additional_files: List[Path] = field(default_factory=list)
     custom_command: str = ""
     auto_retrieve: bool = False
 
@@ -47,7 +46,6 @@ class JobRecord:
     hpc_workdir: str
     input_files: List[str] = field(default_factory=list)
     main_input_file: str = ""
-    additional_files: List[str] = field(default_factory=list)
     monitor_file: str = ""
     slurm_out: str = ""
     slurm_err: str = ""
@@ -70,6 +68,7 @@ class JobRecord:
             raise ValueError("Unsupported job record schema version.")
         values = dict(data)
         values.pop("schema_version", None)
+        values.pop("additional_files", None)
         return cls(**values)
 
     def to_dict(self) -> Dict[str, Any]:

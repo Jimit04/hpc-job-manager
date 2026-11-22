@@ -8,6 +8,8 @@ import paramiko
 
 from hpcjm.core.sftp_ops import (
     _require_absolute_remote_path,
+    create_directory,
+    get_remote_home_directory,
     remote_child_path,
 )
 
@@ -55,6 +57,36 @@ class SFTPOperationTests(unittest.TestCase):
         self.assertEqual([entry.filename for entry in entries], [
             "subdir", "output.txt"
         ])
+
+    def test_get_remote_home_directory_uses_normalized_sftp_home(self):
+        class FakeSFTP:
+            @staticmethod
+            def normalize(path):
+                self.assertEqual(path, ".")
+                return "/home/user"
+
+        class FakeConnection:
+            @contextmanager
+            def open_sftp(self):
+                yield FakeSFTP()
+
+        self.assertEqual(
+            get_remote_home_directory(FakeConnection()),
+            "/home/user",
+        )
+
+    def test_create_directory_does_not_silently_reuse_existing_folder(self):
+        class FakeSFTP:
+            def mkdir(self, remote_path):
+                raise FileExistsError(remote_path)
+
+        class FakeConnection:
+            @contextmanager
+            def open_sftp(self):
+                yield FakeSFTP()
+
+        with self.assertRaises(FileExistsError):
+            create_directory(FakeConnection(), "/home/user/job")
 
 
 if __name__ == "__main__":

@@ -47,6 +47,15 @@ class JobStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.save(make_record("..\\outside"))
 
+    def test_load_ignores_legacy_additional_files_field(self):
+        data = make_record().to_dict()
+        data["additional_files"] = ["legacy-helper.inc"]
+
+        loaded = JobRecord.from_dict(data)
+
+        self.assertEqual(loaded.job_id, "12345")
+        self.assertFalse(hasattr(loaded, "additional_files"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,18 @@ class FakeConnection:
         self.commands.append(command)
         return self.result
 
+    @contextmanager
+    def open_sftp(self):
+        connection = self
+
+        class FakeSFTP:
+            @staticmethod
+            def normalize(path):
+                connection.normalized_path = path
+                return "/home/user"
+
+        yield FakeSFTP()
+
 
 class SubmissionTests(unittest.TestCase):
     def setUp(self):
@@ -33,6 +46,8 @@ class SubmissionTests(unittest.TestCase):
         self.local_dir.mkdir()
         self.input_file = self.local_dir / "case.py"
         self.input_file.write_text("print('ok')\n", encoding="utf-8")
+        self.second_input_file = self.local_dir / "material.inc"
+        self.second_input_file.write_text("material data\n", encoding="utf-8")
         self.paths = {
             "temp": self.root / "temp",
         }
@@ -67,7 +82,7 @@ class SubmissionTests(unittest.TestCase):
             threads=2,
             local_workdir=self.local_dir,
             hpc_workdir="/home/user/case",
-            input_files=[self.input_file],
+            input_files=[self.input_file, self.second_input_file],
             main_input_file=self.input_file,
         )
 
@@ -83,9 +98,13 @@ class SubmissionTests(unittest.TestCase):
             )
 
         make_dirs.assert_called_once_with(connection, "/home/user/case")
-        self.assertEqual(upload.call_count, 2)
+        self.assertEqual(upload.call_count, 3)
         self.assertEqual(record.job_id, "45678")
         self.assertEqual(record.command, "python case.py")
+        self.assertEqual(
+            record.input_files,
+            ["case.py", "material.inc"],
+        )
         self.assertEqual(self.store.load("45678").job_name, "case")
         self.assertTrue((self.root / "scripts" / "45678.sbatch").exists())
 
@@ -99,6 +118,24 @@ class SubmissionTests(unittest.TestCase):
         self.assertIn("invalid partition", str(context.exception))
         self.assertTrue(context.exception.script_path.exists())
         self.assertEqual(self.store.load_all(), [])
+
+    def test_blank_hpc_workdir_creates_job_named_directory_under_remote_home(self):
+        self.spec.hpc_workdir = ""
+        connection = FakeConnection((0, "45679\n", ""))
+        with patch("hpcjm.core.submission.create_directory") as make_dirs, \
+                patch("hpcjm.core.submission.upload_file"):
+            record = submit_job(
+                self.spec, self.config, connection, self.store
+            )
+
+        self.assertTrue(connection.connected)
+        self.assertEqual(connection.normalized_path, ".")
+        make_dirs.assert_called_once_with(connection, "/home/user/case")
+        self.assertEqual(record.hpc_workdir, "/home/user/case")
+        self.assertEqual(
+            connection.commands,
+            ["cd -- /home/user/case && sbatch --parsable case.sbatch"],
+        )
 
 
 if __name__ == "__main__":

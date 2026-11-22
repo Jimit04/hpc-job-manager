@@ -11,6 +11,8 @@ cd -- {{ hpc_workdir }} || exit 1
 
 export OMP_NUM_THREADS={{ threads }}
 
+source ~/.bashrc
+
 {% for line in env_setup %}
 {{ line }}
 {% endfor %}
