@@ -189,6 +189,47 @@ def download_file(
             temporary_path.unlink()
 
 
+def read_remote_file_chunk(
+    connection,
+    remote_path: str,
+    offset: Optional[int] = None,
+    tail_lines: int = 200,
+    max_bytes: int = 262144,
+    max_initial_bytes: int = 1048576,
+) -> Tuple[bytes, int, bool]:
+    """Read an initial tail or the next bounded chunk of a remote file."""
+    source = _require_absolute_remote_path(remote_path)
+    if offset is not None and (
+        not isinstance(offset, int) or isinstance(offset, bool) or offset < 0
+    ):
+        raise ValueError("File read offset must be a non-negative integer.")
+    if tail_lines < 1 or max_bytes < 1 or max_initial_bytes < 1:
+        raise ValueError("Log read limits must be positive.")
+    with connection.open_sftp() as sftp:
+        attributes = sftp.stat(source)
+        size = max(0, int(attributes.st_size or 0))
+        restarted = offset is not None and size < offset
+        if offset is None:
+            start = max(0, size - max_initial_bytes)
+            read_size = size - start
+        else:
+            start = 0 if restarted else offset
+            read_size = min(max(0, size - start), max_bytes)
+        with sftp.open(source, "rb") as remote_file:
+            remote_file.seek(start)
+            contents = remote_file.read(read_size)
+    new_offset = start + len(contents)
+    if offset is None:
+        if start:
+            newline = contents.find(b"\n")
+            if newline >= 0:
+                contents = contents[newline + 1:]
+        lines = contents.splitlines(keepends=True)
+        contents = b"".join(lines[-tail_lines:])
+        new_offset = size
+    return contents, new_offset, restarted
+
+
 def remote_child_path(remote_directory: str, relative_path: str) -> str:
     """Join a safe relative file path to an absolute remote work directory."""
     root = _require_absolute_remote_path(remote_directory)

@@ -4,14 +4,16 @@ import re
 import threading
 import tkinter as tk
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tkinter import filedialog, messagebox, ttk
+from uuid import uuid4
 
 from hpcjm.core.retrieval import retrieve_workdir
 from hpcjm.core.sftp_ops import download_file, remote_child_path
 from hpcjm.core.slurm import SlurmClient
 from hpcjm.gui.constants import LOGGER, TERMINAL_STATES
-from hpcjm.gui.dialogs import MonitorWatchWindow
+from hpcjm.gui.dialogs import MonitorWatchWindow, SlurmLogWatchWindow
+from hpcjm.gui.notifications import notify_job_state
 
 
 class MonitorWindowMixin:
@@ -31,7 +33,7 @@ class MonitorWindowMixin:
         self._clear_content()
         self.root.title("HPC Job Manager - Monitor")
         self.content.columnconfigure(0, weight=1)
-        self.content.rowconfigure(3, weight=1)
+        self.content.rowconfigure(4, weight=1)
         heading = ttk.Frame(self.content)
         heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         ttk.Label(
@@ -65,21 +67,29 @@ class MonitorWindowMixin:
         ttk.Button(
             controls, text="Retrieve files", command=self.retrieve_selected
         ).pack(side=tk.LEFT, padx=6)
+        file_actions = ttk.Frame(self.content)
+        file_actions.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         ttk.Button(
-            controls, text="View Slurm log", command=self.view_slurm_log
+            file_actions, text="View Slurm log", command=self.view_slurm_log
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(
+            file_actions, text="Watch Slurm log", command=self.watch_slurm_log
         ).pack(side=tk.LEFT, padx=6)
         ttk.Button(
-            controls, text="Watch monitor file", command=self.watch_monitor_file
+            file_actions, text="Watch monitor file", command=self.watch_monitor_file
+        ).pack(side=tk.LEFT, padx=6)
+        ttk.Button(
+            file_actions, text="Clone / resubmit", command=self.clone_selected
         ).pack(side=tk.LEFT, padx=6)
         self.cancel_retrieval_button = ttk.Button(
-            controls,
+            file_actions,
             text="Cancel retrieval",
             command=self.cancel_retrieval,
             state=tk.DISABLED,
         )
-        self.cancel_retrieval_button.pack(side=tk.LEFT, padx=6)
+        self.cancel_retrieval_button.pack(side=tk.RIGHT, padx=6)
         progress_frame = ttk.Frame(self.content)
-        progress_frame.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        progress_frame.grid(row=3, column=0, sticky="ew", pady=(0, 8))
         progress_frame.columnconfigure(0, weight=1)
         self.retrieval_progress_var = tk.StringVar(value="No retrieval in progress")
         ttk.Label(
@@ -122,8 +132,8 @@ class MonitorWindowMixin:
             self.content, orient=tk.VERTICAL, command=self.tree.yview
         )
         self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.grid(row=3, column=0, sticky="nsew")
-        scroll.grid(row=3, column=1, sticky="ns")
+        self.tree.grid(row=4, column=0, sticky="nsew")
+        scroll.grid(row=4, column=1, sticky="ns")
         self.refresh_monitor()
         self._schedule_monitor_refresh()
 
@@ -277,6 +287,127 @@ class MonitorWindowMixin:
         self._download_view_file(
             job_id, workdir, remote_name, "slurm"
         )
+
+    def watch_slurm_log(self):
+        job_id = self._selected_job_id()
+        if not job_id:
+            messagebox.showinfo(
+                "Select a job", "Select a job to watch its Slurm output."
+            )
+            return
+        row = self.last_records.get(job_id, {})
+        record = self.store.load(job_id)
+        workdir = row.get("hpc_workdir") or (
+            record.hpc_workdir if record is not None else ""
+        )
+        if not workdir:
+            messagebox.showerror(
+                "Unknown HPC directory",
+                "This job has no known HPC working directory.",
+                parent=self.root,
+            )
+            return
+        remote_name = (
+            record.slurm_out if record is not None and record.slurm_out
+            else "slurm-{0}.out".format(job_id)
+        )
+        try:
+            remote_path = remote_child_path(workdir, remote_name)
+        except ValueError as exc:
+            messagebox.showerror(
+                "Invalid remote file path", str(exc), parent=self.root
+            )
+            return
+        viewer = SlurmLogWatchWindow(
+            self,
+            job_id,
+            remote_path,
+            remote_name,
+            on_close=self._remove_log_watch_window,
+        )
+        self.log_watch_windows.append(viewer)
+
+    def _remove_log_watch_window(self, viewer):
+        if viewer in self.log_watch_windows:
+            self.log_watch_windows.remove(viewer)
+
+    def clone_selected(self):
+        job_id = self._selected_job_id()
+        if not job_id:
+            messagebox.showinfo(
+                "Select a job", "Select a locally recorded job to clone."
+            )
+            return
+        record = self.store.load(job_id)
+        if record is None:
+            messagebox.showinfo(
+                "External job",
+                "Only jobs with a local record can be cloned.",
+                parent=self.root,
+            )
+            return
+        if record.solver not in self.config["solvers"]:
+            messagebox.showerror(
+                "Solver unavailable",
+                "The solver '{0}' from this job is not in the current config."
+                .format(record.solver),
+                parent=self.root,
+            )
+            return
+
+        self.show_submit()
+        if not hasattr(self, "input_list"):
+            return
+        self.local_dir_var.set(record.local_workdir)
+        self.remote_dir_var.set("")
+        self.solver_var.set(record.solver)
+        self.version_var.set(record.solver_version)
+        self.partition_var.set(record.partition)
+        self.nodes_var.set(str(record.nodes))
+        self.tasks_var.set(str(record.tasks_per_node))
+        self.threads_var.set(str(record.threads))
+        self.command_var.set(record.command if record.solver == "command" else "")
+
+        local_paths = {}
+        missing_paths = []
+        for relative_path in record.input_files:
+            relative = PurePosixPath(relative_path)
+            if (
+                relative.is_absolute()
+                or not relative.parts
+                or "\\" in relative_path
+                or "\x00" in relative_path
+                or any(":" in part for part in relative.parts)
+                or any(part in ("", ".", "..") for part in relative.parts)
+            ):
+                missing_paths.append(relative_path)
+                continue
+            local_path = Path(record.local_workdir).joinpath(*relative.parts)
+            local_paths[relative_path] = local_path
+            self.input_list.insert(tk.END, str(local_path))
+            if not local_path.is_file():
+                missing_paths.append(str(local_path))
+        self._update_file_values()
+        main_path = local_paths.get(record.main_input_file)
+        if main_path is not None:
+            self.main_file_var.set(str(main_path))
+
+        suffix = "_clone_" + uuid4().hex[:6]
+        self.job_name_var.set(record.job_name[:64 - len(suffix)] + suffix)
+        self._job_name_touched = True
+        self.status_var.set(
+            "Cloned job settings. Review inputs and submit when ready."
+        )
+        message = (
+            "The submission form is filled with this job's settings. "
+            "The HPC directory is blank so submission creates a separate "
+            "job-named directory. Review the inputs before submitting."
+        )
+        if missing_paths:
+            message += "\n\nMissing or unsafe local input paths:\n" + "\n".join(
+                missing_paths
+            )
+        messagebox.showinfo("Clone job", message, parent=self.root)
 
     def watch_monitor_file(self):
         job_id = self._selected_job_id()
@@ -572,21 +703,47 @@ class MonitorWindowMixin:
     def _show_monitor_result(self, result):
         local_records, live_records, accounting = result
         combined = {}
+        live_by_id = {job["job_id"]: job for job in live_records}
         for record in local_records:
             row = record.to_dict()
             details = accounting.get(record.job_id)
+            live = live_by_id.get(record.job_id)
+            previous_state = _normalized_state(record.state)
+            state_changed = False
             if details:
                 row.update(details)
-                row["state_updated_at"] = datetime.now().isoformat(
-                    timespec="seconds"
+                state_changed = (
+                    _normalized_state(row.get("state", ""))
+                    != previous_state
                 )
+            elif live is not None:
+                row["state"] = live["state"]
+                row["elapsed"] = live.get("elapsed", row.get("elapsed"))
+                state_changed = (
+                    _normalized_state(row.get("state", ""))
+                    != previous_state
+                )
+            if details or state_changed:
+                if state_changed:
+                    row["state_updated_at"] = datetime.now().isoformat(
+                        timespec="seconds"
+                    )
                 try:
-                    self.store.save(type(record).from_dict(row))
+                    updated_record = type(record).from_dict(row)
+                    self.store.save(updated_record)
                 except (OSError, TypeError, ValueError):
                     LOGGER.exception(
                         "Could not update local state for job %s", record.job_id
                     )
-            elif record.job_id not in {item["job_id"] for item in live_records}:
+                else:
+                    if state_changed:
+                        self._notify_job_state(
+                            updated_record.job_name,
+                            updated_record.job_id,
+                            previous_state,
+                            _normalized_state(updated_record.state),
+                        )
+            elif record.job_id not in live_by_id:
                 row["state"] = "UNKNOWN"
             combined[record.job_id] = row
         for job in live_records:
@@ -599,3 +756,27 @@ class MonitorWindowMixin:
                 len(combined), datetime.now().strftime("%H:%M:%S")
             )
         )
+
+    def _notify_job_state(self, job_name, job_id, old_state, new_state):
+        if not self.config.get("defaults", {}).get("notifications", True):
+            return
+        if getattr(self, "_notification_failure_reported", False):
+            return
+        try:
+            notify_job_state(job_name, job_id, old_state, new_state)
+        except Exception as exc:
+            LOGGER.exception(
+                "Could not display a desktop notification for job %s", job_id
+            )
+            self._notification_failure_reported = True
+            messagebox.showwarning(
+                "Desktop notifications unavailable",
+                "Job status changed, but a desktop notification could not be "
+                "displayed. Check the application log for details.\n\n{0}"
+                .format(exc),
+                parent=self.root,
+            )
+
+
+def _normalized_state(value):
+    return str(value or "UNKNOWN").split()[0].rstrip("+").upper()

@@ -36,6 +36,14 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("connection.username is required.", issues)
         self.assertTrue(any("unknown placeholder" in issue for issue in issues))
 
+    def test_notifications_setting_must_be_boolean(self):
+        config = copy_default_config()
+        config["defaults"]["notifications"] = "yes"
+
+        issues = validate_config(config)
+
+        self.assertIn("defaults.notifications must be true or false.", issues)
+
     def test_load_config_raises_with_all_validation_issues(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "config.yaml"

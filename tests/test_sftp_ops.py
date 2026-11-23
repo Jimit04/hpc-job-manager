@@ -1,5 +1,6 @@
 """Tests for SFTP path validation."""
 
+import io
 import unittest
 import stat
 import threading
@@ -13,6 +14,7 @@ from hpcjm.core.sftp_ops import (
     _require_absolute_remote_path,
     create_directory,
     get_remote_home_directory,
+    read_remote_file_chunk,
     remote_child_path,
     upload_files,
 )
@@ -114,6 +116,48 @@ class SFTPOperationTests(unittest.TestCase):
 
         self.assertEqual(len(progress), 2)
         self.assertEqual({item[2] for item in progress}, {2})
+
+    def test_remote_file_chunk_starts_at_tail_then_follows_appends_and_truncation(self):
+        class FakeSFTP:
+            contents = b"line 1\nline 2\nline 3\nline 4\n"
+
+            def stat(self, _path):
+                attributes = paramiko.SFTPAttributes()
+                attributes.st_size = len(self.contents)
+                return attributes
+
+            def open(self, _path, _mode):
+                return io.BytesIO(self.contents)
+
+        sftp = FakeSFTP()
+
+        class FakeConnection:
+            @contextmanager
+            def open_sftp(self):
+                yield sftp
+
+        connection = FakeConnection()
+        contents, offset, restarted = read_remote_file_chunk(
+            connection, "/work/slurm.out", tail_lines=2
+        )
+        self.assertEqual(contents, b"line 3\nline 4\n")
+        self.assertEqual(offset, len(sftp.contents))
+        self.assertFalse(restarted)
+
+        sftp.contents += b"line 5\n"
+        contents, offset, restarted = read_remote_file_chunk(
+            connection, "/work/slurm.out", offset=offset
+        )
+        self.assertEqual(contents, b"line 5\n")
+        self.assertFalse(restarted)
+
+        sftp.contents = b"new log\n"
+        contents, offset, restarted = read_remote_file_chunk(
+            connection, "/work/slurm.out", offset=offset
+        )
+        self.assertEqual(contents, b"new log\n")
+        self.assertEqual(offset, len(sftp.contents))
+        self.assertTrue(restarted)
 
 
 if __name__ == "__main__":

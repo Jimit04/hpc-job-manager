@@ -95,6 +95,15 @@ def load_config(config_path: Path) -> Dict[str, Any]:
 def validate_config(config: Dict[str, Any]) -> List[str]:
     """Return all currently detectable config issues."""
     issues = []
+    defaults = config.get("defaults", {})
+    if not isinstance(defaults, dict):
+        issues.append("defaults must be a mapping.")
+    elif (
+        "notifications" in defaults
+        and not isinstance(defaults["notifications"], bool)
+    ):
+        issues.append("defaults.notifications must be true or false.")
+
     connection = config.get("connection")
     if not isinstance(connection, dict):
         issues.append("connection must be a mapping.")

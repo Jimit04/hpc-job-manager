@@ -1,30 +1,17 @@
 # HPC Job Manager
 
 A Windows desktop application for submitting and monitoring Slurm jobs on a
-single HPC cluster. The planned application uses Python and Tkinter, with SSH
-and SFTP for file transfer and remote commands.
+configured HPC cluster. It uses SSH for remote commands and SFTP for file
+transfer.
 
-> **Current status:** the shared core now includes configuration and form
-> validation, explicit SSH host-key handling, SFTP file primitives, Slurm
-> command wrappers, sbatch script rendering, and atomic local job records.
-> Submit now validates jobs, previews scripts, uploads selected files and
-> submits to Slurm. Monitor refreshes and merges local records with live Slurm
-> status, can cancel jobs, and can retrieve completed-job files using solver
-> include/exclude patterns and an overwrite policy. Upload and retrieval run
-> up to four file transfers concurrently. It can download and open
-> Slurm output and solver monitor files; solver monitor files refresh every five
-> seconds while watched. Submit includes an SFTP directory
-> browser for selecting and creating remote work directories. Live log
-> watching, clone/resubmit, presets, and notifications are still pending.
+## How to use
 
-## Requirements
+### Requirements and installation
 
 - Windows
-- Python 3.8 or newer (the implementation is intended to remain compatible
-  with Python 3.8)
+- Python 3.8 or newer
 
-Tkinter is included with the standard Windows Python installer. Install the
-Python dependencies from the repository root:
+Create and activate a virtual environment, then install the dependencies:
 
 ```powershell
 py -3.8 -m venv .venv
@@ -32,101 +19,101 @@ py -3.8 -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-## First run
+### Configure the HPC connection
 
-Start either launcher from the repository root:
+On first launch the application creates
+`%APPDATA%\HPCJobManager\config.yaml` with starter settings. Open that file and
+set the SSH host, username, authentication method, at least one Slurm
+partition, and the solver(s) and version(s) available on your cluster.
+Connection and partition values are intentionally not guessed. Keep passwords
+and other credentials out of this repository.
+
+For SSH key authentication, set `connection.auth_method` to `key` and provide
+`connection.key_path`. For password authentication, use the password prompt
+(`connection.auth_method: password` and `connection.password_storage: prompt`)
+or configure password storage deliberately; storing a password directly in
+the YAML file is plaintext.
+
+The application asks you to verify an unknown SSH host-key fingerprint before
+trusting it. Verify the fingerprint with your HPC administrator; changed host
+keys are rejected.
+
+### Start the application
+
+Run either command from the repository root:
 
 ```powershell
 python hpc_submit.py
 python hpc_monitor.py
 ```
 
-If another desktop application's Python environment is used to launch
-`hpcjm_runner.py`, the runner starts the Monitor in a separate Python process.
-Closing the Monitor exits that child process without closing the host
-application. If the host's `sys.executable` is not a regular Python executable,
-set `HPCJM_PYTHON` to the Python executable where this project's dependencies
-are installed.
+### Submit a job
 
-On first launch, the application creates
-`%APPDATA%\HPCJobManager\` with its config, logs, jobs, scripts, presets,
-cache, and temporary-download directories. It also writes `config.yaml`.
-Because connection settings are intentionally left blank, the initial
-configuration validation asks you to open the file and set the connection
-details before using the application.
+1. Choose a local work directory and an HPC work directory. Use **Browse** to
+   navigate the HPC filesystem over SFTP, or create a folder from the browser.
+2. Select a solver, version, partition, and resource values.
+3. Add one or more files under **Input files** and select the primary file
+   under **Main input**. All files in the list are uploaded.
+4. Enter a job name, or load a saved per-solver preset. Use **Save** and
+   **Delete** beside the preset list to manage reusable resource and command
+   settings.
+5. Test the connection if needed and preview the generated Slurm script.
+6. Select **Submit** and confirm the submission.
 
-The provided connection information contains two different addresses
-(`10.4.0.90` and `10.4.0.70`). Confirm which address is the SSH/SFTP endpoint
-with your HPC administrator, then set `connection.host` in `config.yaml`.
-Set `connection.username` and `connection.key_path` for your account and SSH
-key, and add the actual partition and solver settings for your cluster. The
-starter does not guess cluster partitions or solver/module versions. Do not put
-credentials in this README, source code, job records, or sbatch scripts.
-Password authentication can use a prompt callback or a password in config.
-Windows user-profile app data is normally private to your account, but storing
-a plaintext password there carries risk.
+If the HPC work directory is blank, submission creates a new directory named
+after the job under the HPC account's home directory. Input files are uploaded
+concurrently, up to four files at a time.
 
-Restart the launcher after editing the config. From Submit, choose the local
-work directory, HPC directory, solver/version, resource settings, and files.
-Preview the generated script or test the SSH/SFTP/Slurm connection before
-submitting. Monitor refreshes on the configured interval and supports job
-cancellation and removing local records.
+### Monitor and retrieve jobs
 
-On the Submit screen, add one or more files under **Input files**, then choose
-the primary file in **Main input**. All files in the Input files list are
-uploaded; **Job name** is editable and defaults to the primary file name.
-If **HPC work directory** is blank when you submit, the app creates a new
-directory named after the job under your HPC account's home directory.
+Use the **Monitor jobs** view to refresh and filter the job list. Select a job
+to cancel it, remove its local record, view its Slurm output, watch its solver
+monitor file, or retrieve files from a completed job. Retrieval supports
+include/exclude patterns and overwrite policies, shows progress, and can be
+cancelled or retried for failed files. Downloads run concurrently, up to four
+files at a time. **Watch Slurm log** follows new output with a two-second
+refresh; **View Slurm log** downloads and opens a snapshot. Cloning a local job
+opens a prefilled Submit form with a new job name and a blank HPC directory, so
+the next submission uses a separate work directory.
 
-## Configuration
+Desktop notifications are enabled by default and appear when Monitor detects a
+state change for a locally recorded job. Change `defaults.notifications` in
+`config.yaml` to `false` to disable them. Detection follows the Monitor polling
+interval.
 
-The YAML config follows the schema and solver examples in [project.md](project.md).
-It includes connection settings, resource partitions, solver presets, and
-default directories. The application validates required connection values,
-partitions, solver versions, and command-template placeholders, and reports
-all detected problems together.
+The application stores configuration, trusted host keys, job records, scripts,
+logs, and temporary downloads under `%APPDATA%\HPCJobManager\`.
 
-The application data directory is:
+## Current features
 
-```text
-%APPDATA%\HPCJobManager\
-```
+- Submit Slurm jobs with form validation, resource checks, script preview,
+  solver/version selection, and connection testing.
+- Add multiple input files and choose one as the main input file.
+- Browse and create HPC work directories through SFTP; create a job-named
+  work directory automatically when none is specified.
+- Upload job inputs concurrently (up to four files).
+- Keep local job records and combine them with live Slurm queue and accounting
+  status.
+- Save, load, and delete reusable solver-specific presets for version,
+  partition, resources, and custom command.
+- Filter jobs, cancel active jobs, and remove local records without deleting
+  HPC files.
+- Clone local job settings into a new submission form and submit into a new
+  job-named HPC directory.
+- Retrieve completed-job work directories recursively with solver patterns,
+  overwrite options, progress, cancellation, and retry of failed files;
+  download up to four files concurrently.
+- Download and open a job's Slurm output file.
+- Follow live Slurm output in the GUI using bounded SFTP reads.
+- Watch a solver monitor file in the GUI, refreshing it every five seconds.
+- Show Windows desktop toast notifications when Monitor detects a job-state
+  transition.
+- Enforce explicit SSH host-key trust and log application activity.
 
-It contains:
+## Upcoming features
 
-```text
-config.yaml
-known_hosts
-presets\
-jobs\
-scripts\
-cache\
-temp\
-logs\app.log
-```
+- Optional automatic retrieval on job completion and post-job hooks.
 
-## Development
-
-Run the focused unit tests with:
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-The detailed requirements and delivery phases are in [project.md](project.md).
-Submission, basic monitoring, recursive retrieval, static Slurm log viewing,
-five-second monitor-file watching, and the SFTP work-directory browser are implemented, but the
-end-to-end acceptance criteria are not complete. In particular, live log
-watching, clone/resubmit, per-solver presets, and desktop notifications remain
-to be implemented.
-
-## Security
-
-- No supplied password is included in this repository or starter config.
-- The UI displays the presented fingerprint for unknown host keys and asks for
-  explicit confirmation. Verify it with HPC IT before accepting it; changed
-  keys are rejected.
-- Remote command logging intentionally omits command text to avoid recording
-  user-provided secrets.
-- If an actual password was shared in an unintended place, rotate it through
-  the HPC account process before using it.
+The application currently targets Windows, Slurm, and one configured HPC
+cluster. Job arrays, job dependencies, quota display, automatic HPC directory
+cleanup, and Linux/macOS support are outside the current scope.

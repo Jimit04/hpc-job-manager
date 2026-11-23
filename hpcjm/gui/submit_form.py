@@ -3,6 +3,7 @@
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from tkinter.simpledialog import askstring
 
 from hpcjm.core.jobscript import render_job_script
 from hpcjm.core.models import JobSpec
@@ -22,7 +23,7 @@ class SubmitFormMixin:
             self.monitor_timer = None
         self.root.title("HPC Job Manager - Submit")
         self.content.columnconfigure(1, weight=1)
-        self.content.rowconfigure(14, weight=1)
+        self.content.rowconfigure(15, weight=1)
         ttk.Label(
             self.content,
             text="Submit a Slurm job",
@@ -81,6 +82,29 @@ class SubmitFormMixin:
             self.content, textvariable=self.version_var, state="readonly"
         )
         self.version_combo.grid(row=row, column=1, sticky="ew", pady=4)
+        row += 1
+        ttk.Label(self.content, text="Preset").grid(
+            row=row, column=0, sticky="w", pady=4
+        )
+        preset_frame = ttk.Frame(self.content)
+        preset_frame.grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+        self.preset_var = tk.StringVar()
+        self.preset_combo = ttk.Combobox(
+            preset_frame,
+            textvariable=self.preset_var,
+            state="readonly",
+            width=24,
+        )
+        self.preset_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(
+            preset_frame, text="Load", command=self._load_preset
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            preset_frame, text="Save", command=self._save_preset
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Button(
+            preset_frame, text="Delete", command=self._delete_preset
+        ).pack(side=tk.LEFT, padx=(6, 0))
         row += 1
 
         self.input_list = self._file_list_row(row, "Input files")
@@ -147,6 +171,7 @@ class SubmitFormMixin:
             buttons, text="Monitor jobs", command=self.show_monitor
         ).pack(side=tk.RIGHT, padx=6)
         self._solver_changed()
+        self._refresh_preset_values()
         self._update_summary()
 
     def _entry_row(self, row, label, variable, browse=None):
@@ -253,7 +278,109 @@ class SubmitFormMixin:
             else:
                 self.command_label.grid_remove()
                 self.command_entry.grid_remove()
+        self._refresh_preset_values()
         self._update_summary()
+
+    def _refresh_preset_values(self):
+        if not hasattr(self, "preset_combo") or not self.preset_combo.winfo_exists():
+            return
+        solver = self.solver_var.get()
+        try:
+            names = self.preset_store.list_names(solver) if solver else []
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Could not load presets", str(exc), parent=self.root
+            )
+            names = []
+        self.preset_combo.configure(values=names)
+        if self.preset_var.get() not in names:
+            self.preset_var.set("")
+
+    def _preset_values(self):
+        return {
+            "solver_version": self.version_var.get(),
+            "partition": self.partition_var.get(),
+            "nodes": int(self.nodes_var.get()),
+            "tasks_per_node": int(self.tasks_var.get()),
+            "threads": int(self.threads_var.get()),
+            "custom_command": self.command_var.get(),
+        }
+
+    def _save_preset(self):
+        solver = self.solver_var.get()
+        if not solver:
+            messagebox.showerror(
+                "Solver required", "Choose a solver before saving a preset.",
+                parent=self.root,
+            )
+            return
+        name = askstring(
+            "Save preset",
+            "Preset name for {0}:".format(solver),
+            initialvalue=self.preset_var.get(),
+            parent=self.root,
+        )
+        if name is None:
+            return
+        try:
+            self.preset_store.save(solver, name, self._preset_values())
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror(
+                "Could not save preset", str(exc), parent=self.root
+            )
+            return
+        self._refresh_preset_values()
+        self.preset_var.set(name.strip())
+        self.status_var.set("Saved preset '{0}'.".format(name.strip()))
+
+    def _load_preset(self):
+        name = self.preset_var.get()
+        solver = self.solver_var.get()
+        if not name or not solver:
+            messagebox.showinfo(
+                "Select a preset", "Choose a preset to load.", parent=self.root
+            )
+            return
+        try:
+            values = self.preset_store.load(solver, name)
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            messagebox.showerror(
+                "Could not load preset", str(exc), parent=self.root
+            )
+            self._refresh_preset_values()
+            return
+        self.version_var.set(str(values.get("solver_version", "")))
+        self.partition_var.set(str(values.get("partition", "")))
+        self.nodes_var.set(str(values.get("nodes", 1)))
+        self.tasks_var.set(str(values.get("tasks_per_node", 1)))
+        self.threads_var.set(str(values.get("threads", 1)))
+        self.command_var.set(str(values.get("custom_command", "")))
+        self.status_var.set("Loaded preset '{0}'.".format(name))
+
+    def _delete_preset(self):
+        name = self.preset_var.get()
+        solver = self.solver_var.get()
+        if not name or not solver:
+            messagebox.showinfo(
+                "Select a preset", "Choose a preset to delete.", parent=self.root
+            )
+            return
+        if not messagebox.askyesno(
+            "Delete preset",
+            "Delete '{0}' for solver '{1}'?".format(name, solver),
+            parent=self.root,
+        ):
+            return
+        try:
+            self.preset_store.delete(solver, name)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Could not delete preset", str(exc), parent=self.root
+            )
+            return
+        self.preset_var.set("")
+        self._refresh_preset_values()
+        self.status_var.set("Deleted preset '{0}'.".format(name))
 
     def _main_input_changed(self, *_):
         if not self._job_name_touched and self.main_file_var.get():

@@ -12,6 +12,7 @@ from hpcjm.core.config import ConfigError, load_config, write_default_config
 from hpcjm.core.jobstore import JobStore
 from hpcjm.core.models import JobRecord
 from hpcjm.core.paths import ensure_app_data_dirs
+from hpcjm.core.presets import PresetStore
 from hpcjm.core.retrieval import RetrievalSummary
 from hpcjm.core.ssh_client import HPCSSHClient, HostKeyVerificationError
 from hpcjm.core.submission import SubmissionError
@@ -131,6 +132,7 @@ class SubmitWindow(SubmitFormMixin, MonitorWindowMixin):
         self.connection = connection
         self.store = store
         self.paths = paths
+        self.preset_store = PresetStore(paths["presets"])
         self.events = queue.Queue()
         self.connection.password_provider = self._request_password
         self.busy = False
@@ -141,6 +143,8 @@ class SubmitWindow(SubmitFormMixin, MonitorWindowMixin):
         self.monitor_timer = None
         self.retrieval_cancel = None
         self.current_retrieval = None
+        self.log_watch_windows = []
+        self._notification_failure_reported = False
 
         self._build_menu()
         self.container = ttk.Frame(root, padding=12)
@@ -442,6 +446,8 @@ class SubmitWindow(SubmitFormMixin, MonitorWindowMixin):
                 parent=self.root,
             )
             return
+        for viewer in list(self.log_watch_windows):
+            viewer.close()
         self.connection.close()
         self.root.quit()
         self.root.destroy()

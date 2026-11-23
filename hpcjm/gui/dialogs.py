@@ -9,7 +9,11 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 from tkinter.simpledialog import askstring
 
-from hpcjm.core.sftp_ops import download_file, make_directory_tree
+from hpcjm.core.sftp_ops import (
+    download_file,
+    make_directory_tree,
+    read_remote_file_chunk,
+)
 from hpcjm.gui.constants import LOGGER, MONITOR_WATCH_INTERVAL_MS
 
 
@@ -165,6 +169,170 @@ class MonitorWatchWindow:
             self.after_id = None
         if self._is_open():
             self.window.destroy()
+
+
+class SlurmLogWatchWindow:
+    """Follow appended Slurm output by polling bounded SFTP chunks."""
+
+    REFRESH_INTERVAL_MS = 2000
+    MAX_DISPLAY_LINES = 10000
+
+    def __init__(
+        self,
+        app,
+        job_id: str,
+        remote_path: str,
+        display_name: str,
+        on_close=None,
+    ) -> None:
+        self.app = app
+        self.job_id = job_id
+        self.remote_path = remote_path
+        self.display_name = display_name
+        self.on_close = on_close
+        self.closed = False
+        self.after_id = None
+        self.offset = None
+        self.last_error = None
+        self.window = tk.Toplevel(app.root)
+        self.window.title("Watch Slurm log - Job {0}".format(job_id))
+        self.window.minsize(600, 350)
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.columnconfigure(0, weight=1)
+        self.window.rowconfigure(1, weight=1)
+
+        self.status_var = tk.StringVar(value="Connecting to Slurm output...")
+        ttk.Label(self.window, textvariable=self.status_var).grid(
+            row=0, column=0, sticky="ew", padx=10, pady=8
+        )
+        text_frame = ttk.Frame(self.window, padding=(10, 0, 10, 8))
+        text_frame.grid(row=1, column=0, sticky="nsew")
+        text_frame.columnconfigure(0, weight=1)
+        text_frame.rowconfigure(0, weight=1)
+        self.text = tk.Text(text_frame, wrap=tk.NONE, state=tk.DISABLED)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(
+            text_frame, orient=tk.VERTICAL, command=self.text.yview
+        )
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(
+            text_frame, orient=tk.HORIZONTAL, command=self.text.xview
+        )
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.text.configure(
+            yscrollcommand=vertical.set,
+            xscrollcommand=horizontal.set,
+        )
+        buttons = ttk.Frame(self.window, padding=(10, 0, 10, 10))
+        buttons.grid(row=2, column=0, sticky="ew")
+        ttk.Button(buttons, text="Close", command=self.close).pack(
+            side=tk.RIGHT
+        )
+        self.refresh()
+
+    def refresh(self):
+        if self.closed or not self._is_open():
+            return
+        if self.app.busy:
+            self.status_var.set("Waiting for another HPC operation...")
+            self._schedule_refresh()
+            return
+        self.status_var.set("Streaming {0}...".format(self.display_name))
+
+        def operation():
+            contents, offset, restarted = read_remote_file_chunk(
+                self.app.connection,
+                self.remote_path,
+                offset=self.offset,
+                tail_lines=int(
+                    self.app.config["defaults"].get("log_tail_lines", 200)
+                ),
+            )
+            return contents.decode("utf-8", errors="replace"), offset, restarted
+
+        self.app._start_worker(
+            "Reading Slurm output...",
+            operation,
+            on_success=self._append_contents,
+            on_error=self._show_refresh_error,
+        )
+
+    def _append_contents(self, result):
+        if self.closed or not self._is_open():
+            return
+        contents, self.offset, restarted = result
+        self.text.configure(state=tk.NORMAL)
+        if restarted:
+            self.text.insert(tk.END, "\n[Log was truncated; reading from start]\n")
+        if contents:
+            self.text.insert(tk.END, contents)
+        line_count = int(self.text.index("end-1c").split(".")[0])
+        if line_count > self.MAX_DISPLAY_LINES:
+            self.text.delete(
+                "1.0", "{0}.0".format(line_count - self.MAX_DISPLAY_LINES)
+            )
+        self.text.see(tk.END)
+        self.text.configure(state=tk.DISABLED)
+        self.last_error = None
+        self.status_var.set(
+            "Following {0} - updated {1}".format(
+                self.display_name, datetime.now().strftime("%H:%M:%S")
+            )
+        )
+        self._schedule_refresh()
+
+    def _show_refresh_error(self, error):
+        if self.closed or not self._is_open():
+            return
+        error_text = str(error)
+        if error_text != self.last_error:
+            LOGGER.warning(
+                "Could not read Slurm output for job %s: %s",
+                self.job_id,
+                error,
+            )
+            self.last_error = error_text
+        self.status_var.set(
+            "Log unavailable: {0}. Retrying...".format(error_text)
+        )
+        self._schedule_refresh()
+
+    def _schedule_refresh(self):
+        if self.closed or not self._is_open():
+            return
+        if self.after_id is not None:
+            try:
+                self.window.after_cancel(self.after_id)
+            except tk.TclError:
+                pass
+        self.after_id = self.window.after(
+            self.REFRESH_INTERVAL_MS, self._run_scheduled_refresh
+        )
+
+    def _run_scheduled_refresh(self):
+        self.after_id = None
+        self.refresh()
+
+    def _is_open(self):
+        try:
+            return bool(self.window.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.after_id is not None:
+            try:
+                self.window.after_cancel(self.after_id)
+            except tk.TclError:
+                pass
+            self.after_id = None
+        if self._is_open():
+            self.window.destroy()
+        if self.on_close is not None:
+            self.on_close(self)
 
 
 class RemoteDirectoryBrowser:
