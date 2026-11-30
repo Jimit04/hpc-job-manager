@@ -1,0 +1,99 @@
+"""Tests for submit-form input path handling."""
+
+import tempfile
+import unittest
+from pathlib import Path, PurePosixPath
+
+from hpcjm.gui.submit_form import SubmitFormMixin
+
+
+class Value:
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+
+class CommandText:
+    def __init__(self, value=""):
+        self.value = value
+
+    def get(self, _start, _end):
+        return self.value
+
+
+class SubmitFormTests(unittest.TestCase):
+    def _form(self, local_dir):
+        form = SubmitFormMixin()
+        form.local_dir_var = Value(str(local_dir))
+        form.remote_dir_var = Value("/home/user/case")
+        form.solver_var = Value("python")
+        form.version_var = Value("3.11")
+        form.partition_var = Value("standard")
+        form.job_name_var = Value("case")
+        form.nodes_var = Value("1")
+        form.tasks_var = Value("8")
+        form.threads_var = Value("2")
+        form.command_text = CommandText()
+        form.main_file_var = Value("")
+        form.input_source_var = Value("local")
+        form.local_input_files = []
+        form.hpc_input_files = []
+        return form
+
+    def test_local_input_spec_uses_full_paths_but_displays_relative_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            local_dir = Path(directory)
+            input_file = local_dir / "nested" / "case.inp"
+            input_file.parent.mkdir()
+            input_file.write_text("model")
+            form = self._form(local_dir)
+            form.local_input_files = [str(input_file)]
+            form.main_file_var = Value("nested/case.inp")
+
+            spec = form._collect_spec()
+
+            self.assertEqual(spec.input_source, "local")
+            self.assertEqual(spec.input_files, [input_file])
+            self.assertEqual(spec.main_input_file, input_file)
+            self.assertEqual(form._display_input_paths(), ["nested/case.inp"])
+
+    def test_hpc_input_spec_keeps_paths_relative_and_uses_them_in_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            form = self._form(Path(directory))
+            form.input_source_var = Value("hpc")
+            form.hpc_input_files = ["inputs/case.inp", "materials/alloy.inc"]
+            form.main_file_var = Value("inputs/case.inp")
+
+            spec = form._collect_spec()
+
+            self.assertEqual(spec.input_source, "hpc")
+            self.assertEqual(
+                spec.input_files,
+                [
+                    PurePosixPath("inputs/case.inp"),
+                    PurePosixPath("materials/alloy.inc"),
+                ],
+            )
+            self.assertEqual(
+                spec.main_input_file, PurePosixPath("inputs/case.inp")
+            )
+            self.assertEqual(
+                form._display_input_paths(),
+                ["inputs/case.inp", "materials/alloy.inc"],
+            )
+
+    def test_multiline_custom_command_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            form = self._form(Path(directory))
+            form.command_text = CommandText("module load solver\nrun model.inp")
+
+            self.assertEqual(
+                form._collect_spec().custom_command,
+                "module load solver\nrun model.inp",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

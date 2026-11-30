@@ -4,7 +4,7 @@ import logging
 import posixpath
 from dataclasses import replace
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict
 
 from hpcjm.core.jobscript import build_command, render_job_script
@@ -18,6 +18,7 @@ from hpcjm.core.sftp_ops import (
     remote_child_path,
     upload_file,
     upload_files,
+    validate_remote_input_files,
 )
 from hpcjm.core.slurm import SlurmClient, SlurmError
 from hpcjm.core.validation import remote_relative_path, validate_job_spec
@@ -80,7 +81,7 @@ def submit_job(
     solver = config["solvers"][spec.solver]
     version = solver["versions"][spec.solver_version]
     script = render_job_script(effective_spec, solver, version)
-    command = build_command(spec, solver, version)
+    command = build_command(effective_spec, solver, version)
     temporary_script = Path(config["_paths"]["temp"]) / (
         spec.job_name + ".sbatch"
     )
@@ -91,17 +92,26 @@ def submit_job(
     try:
         report("Connecting to HPC...")
         connection.connect()
-        report("Creating remote work directory...")
-        if create_new_workdir:
-            create_directory(connection, job_workdir)
+        if spec.input_source == "hpc":
+            report("Verifying selected HPC input files...")
+            validate_remote_input_files(
+                connection,
+                job_workdir,
+                [str(path) for path in spec.input_files],
+            )
         else:
-            make_directory_tree(connection, job_workdir)
+            report("Creating remote work directory...")
+            if create_new_workdir:
+                create_directory(connection, job_workdir)
+            else:
+                make_directory_tree(connection, job_workdir)
         local_root = Path(spec.local_workdir)
         transfers = []
-        for local_file in spec.input_files:
-            relative = remote_relative_path(Path(local_file), local_root)
-            remote_file = posixpath.join(job_workdir, relative)
-            transfers.append((Path(local_file), remote_file))
+        if spec.input_source == "local":
+            for local_file in spec.input_files:
+                relative = remote_relative_path(Path(local_file), local_root)
+                remote_file = posixpath.join(job_workdir, relative)
+                transfers.append((Path(local_file), remote_file))
         script_name = spec.job_name + ".sbatch"
         remote_script = posixpath.join(job_workdir, script_name)
 
@@ -118,6 +128,11 @@ def submit_job(
                 .format(len(transfers), MAX_PARALLEL_TRANSFERS)
             )
             upload_files(connection, transfers, progress=report_upload)
+        elif spec.input_source == "hpc" and spec.input_files:
+            report(
+                "Using {0} existing HPC input file(s); no input upload required."
+                .format(len(spec.input_files))
+            )
         report("Uploading batch script...")
         upload_file(connection, temporary_script, remote_script)
 
@@ -138,18 +153,24 @@ def submit_job(
             )
 
         submitted_at = datetime.now().isoformat(timespec="seconds")
-        input_names = [
-            remote_relative_path(Path(path), local_root)
-            for path in spec.input_files
-        ]
+        input_names = (
+            [
+                remote_relative_path(Path(path), local_root)
+                for path in spec.input_files
+            ]
+            if spec.input_source == "local"
+            else [PurePosixPath(str(path)).as_posix() for path in spec.input_files]
+        )
         monitor_template = solver.get("monitor_file", "")
         monitor_values = {
             "executable": version.get("executable", ""),
             "input_file": (
-                Path(spec.main_input_file).name if spec.main_input_file else ""
+                PurePosixPath(str(spec.main_input_file)).name
+                if spec.main_input_file else ""
             ),
             "input_stem": (
-                Path(spec.main_input_file).stem if spec.main_input_file else ""
+                PurePosixPath(str(spec.main_input_file)).stem
+                if spec.main_input_file else ""
             ),
             "job_name": spec.job_name,
             "nodes": spec.nodes,
@@ -186,9 +207,15 @@ def submit_job(
             hpc_workdir=job_workdir,
             input_files=input_names,
             main_input_file=(
-                remote_relative_path(spec.main_input_file, local_root)
-                if spec.main_input_file else ""
+                (
+                    remote_relative_path(Path(spec.main_input_file), local_root)
+                    if spec.input_source == "local"
+                    else PurePosixPath(str(spec.main_input_file)).as_posix()
+                )
+                if spec.main_input_file
+                else ""
             ),
+            input_source=spec.input_source,
             monitor_file=monitor_file,
             slurm_out="slurm-{0}.out".format(job_id),
             slurm_err="slurm-{0}.err".format(job_id),

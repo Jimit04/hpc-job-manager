@@ -6,7 +6,7 @@ from typing import Dict, Optional
 
 
 APP_DIRECTORY_NAME = "HPCJobManager"
-DATA_SUBDIRECTORIES = ("presets", "jobs", "scripts", "cache", "temp", "logs")
+DATA_SUBDIRECTORIES = ("jobs", "scripts", "cache", "temp", "logs")
 
 
 def get_app_data_dir() -> Path:

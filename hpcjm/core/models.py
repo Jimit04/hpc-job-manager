@@ -1,8 +1,11 @@
 """Typed data structures shared by the core and user interface."""
 
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Union
+
+
+InputPath = Union[Path, PurePosixPath]
 
 
 @dataclass
@@ -16,10 +19,11 @@ class JobSpec:
     threads: int
     local_workdir: Path
     hpc_workdir: str
-    input_files: List[Path] = field(default_factory=list)
-    main_input_file: Optional[Path] = None
+    input_files: List[InputPath] = field(default_factory=list)
+    main_input_file: Optional[InputPath] = None
     custom_command: str = ""
     auto_retrieve: bool = False
+    input_source: str = "local"
 
     @property
     def total_tasks(self) -> int:
@@ -46,6 +50,7 @@ class JobRecord:
     hpc_workdir: str
     input_files: List[str] = field(default_factory=list)
     main_input_file: str = ""
+    input_source: str = "local"
     monitor_file: str = ""
     slurm_out: str = ""
     slurm_err: str = ""

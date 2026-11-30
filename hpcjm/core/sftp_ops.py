@@ -42,6 +42,26 @@ def get_remote_home_directory(connection) -> str:
     return normalized
 
 
+def validate_remote_input_files(
+    connection,
+    remote_workdir: str,
+    relative_paths: Iterable[str],
+) -> None:
+    """Require the HPC work directory and its selected inputs to exist."""
+    root = _require_absolute_remote_path(remote_workdir)
+    with connection.open_sftp() as sftp:
+        root_attributes = sftp.stat(root)
+        if not stat.S_ISDIR(root_attributes.st_mode):
+            raise NotADirectoryError(root)
+        for relative_path in relative_paths:
+            remote_path = remote_child_path(root, relative_path)
+            attributes = sftp.stat(remote_path)
+            if not stat.S_ISREG(attributes.st_mode):
+                raise ValueError(
+                    "HPC input is not a regular file: {0}".format(remote_path)
+                )
+
+
 def make_directory_tree(connection, remote_path: str) -> None:
     """Create an absolute POSIX directory path, failing on non-directory parts."""
     normalized = _require_absolute_remote_path(remote_path)

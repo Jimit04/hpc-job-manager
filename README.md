@@ -49,32 +49,36 @@ python hpc_monitor.py
 
 ### Submit a job
 
-1. Choose a local work directory and an HPC work directory. Use **Browse** to
-   navigate the HPC filesystem over SFTP, or create a folder from the browser.
-2. Select a solver, version, partition, and resource values.
-3. Add one or more files under **Input files** and select the primary file
-   under **Main input**. All files in the list are uploaded.
-4. Enter a job name, or load a saved per-solver preset. Use **Save** and
-   **Delete** beside the preset list to manage reusable resource and command
-   settings.
-5. Test the connection if needed and preview the generated Slurm script.
-6. Select **Submit** and confirm the submission.
+The Submit window is a single form. Choose the required local work directory,
+the HPC work directory (or leave it blank to create a new job-named folder
+under HPC home), solver/version, partition, and resource values. Select the
+primary input file and review or edit the suggested job name.
 
-If the HPC work directory is blank, submission creates a new directory named
-after the job under the HPC account's home directory. Input files are uploaded
-concurrently, up to four files at a time.
+Choose **Local** to select input files from the local work directory; they are
+uploaded to the HPC work directory before submission. Choose **HPC** to browse
+for files already under the selected HPC work directory; these files are used
+in place and are not uploaded. The input list shows paths relative to its
+respective work directory. Changing the HPC work directory after selecting
+HPC inputs requires selecting those inputs again.
+
+Custom solver commands accept multiple lines. Review the job summary, test the
+connection or preview the generated Slurm script if needed, then select
+**Submit** and confirm. Local input uploads run concurrently, up to four files
+at a time.
 
 ### Monitor and retrieve jobs
 
-Use the **Monitor jobs** view to refresh and filter the job list. Select a job
-to cancel it, remove its local record, view its Slurm output, watch its solver
-monitor file, or retrieve files from a completed job. Retrieval supports
+Use the **Monitor jobs** view to refresh and filter the job list. Open a row's
+**Actions** menu (or right-click the row) to access actions for that specific
+job, including cancel, log viewing, monitor watching, retrieval, cloning, and
+local-record removal when applicable. Retrieval supports
 include/exclude patterns and overwrite policies, shows progress, and can be
 cancelled or retried for failed files. Downloads run concurrently, up to four
 files at a time. **Watch Slurm log** follows new output with a two-second
-refresh; **View Slurm log** downloads and opens a snapshot. Cloning a local job
-opens a prefilled Submit form with a new job name and a blank HPC directory, so
-the next submission uses a separate work directory.
+refresh; **View Slurm log** downloads and opens a snapshot. Cloning a local job opens a
+prefilled Submit form with a new job name. Local-input jobs use a blank HPC
+directory, so the next submission uses a separate work directory; HPC-input
+jobs retain their selected HPC work directory and existing input paths.
 
 Desktop notifications are enabled by default and appear when Monitor detects a
 state change for a locally recorded job. Change `defaults.notifications` in
@@ -88,14 +92,14 @@ logs, and temporary downloads under `%APPDATA%\HPCJobManager\`.
 
 - Submit Slurm jobs with form validation, resource checks, script preview,
   solver/version selection, and connection testing.
-- Add multiple input files and choose one as the main input file.
+- Choose multiple local input files to upload or existing files under an HPC
+  work directory to use in place; choose one as the main input file.
+- Enter multiline custom solver commands.
 - Browse and create HPC work directories through SFTP; create a job-named
   work directory automatically when none is specified.
 - Upload job inputs concurrently (up to four files).
 - Keep local job records and combine them with live Slurm queue and accounting
   status.
-- Save, load, and delete reusable solver-specific presets for version,
-  partition, resources, and custom command.
 - Filter jobs, cancel active jobs, and remove local records without deleting
   HPC files.
 - Clone local job settings into a new submission form and submit into a new

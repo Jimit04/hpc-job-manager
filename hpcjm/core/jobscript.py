@@ -3,12 +3,13 @@
 import re
 import shlex
 import posixpath
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional
 
 from jinja2 import Environment, StrictUndefined
 
 from hpcjm.core.models import JobSpec
+from hpcjm.core.validation import remote_relative_path
 
 
 SAFE_SCHEDULER_TOKEN = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -75,8 +76,16 @@ def build_command(
     main_input = spec.main_input_file or (
         spec.input_files[0] if spec.input_files else None
     )
-    input_name = Path(main_input).name if main_input else ""
-    stem = Path(input_name).stem if input_name else ""
+    input_name = ""
+    if main_input:
+        input_name = (
+            PurePosixPath(str(main_input)).as_posix()
+            if spec.input_source == "hpc"
+            else remote_relative_path(
+                Path(main_input), Path(spec.local_workdir)
+            )
+        )
+    stem = PurePosixPath(input_name).stem if input_name else ""
     executable = version_config.get("executable", "")
     command_values = {
         "executable": shlex.quote(str(executable)) if executable else "",

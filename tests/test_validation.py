@@ -2,7 +2,7 @@
 
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from hpcjm.core.models import JobSpec
 from hpcjm.core.validation import validate_job_spec
@@ -137,6 +137,49 @@ class ValidationTests(unittest.TestCase):
                 any("Main input file must be in the input file list." == e
                     for e in result.errors)
             )
+
+    def test_hpc_inputs_require_workdir_and_safe_relative_paths(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            workdir = Path(temporary_directory)
+            spec = JobSpec(
+                job_name="safe",
+                solver="python",
+                solver_version="3.11",
+                partition="p",
+                nodes=1,
+                tasks_per_node=1,
+                threads=1,
+                local_workdir=workdir,
+                hpc_workdir="/home/user/case",
+                input_source="hpc",
+                input_files=[PurePosixPath("inputs/case.inp")],
+                main_input_file=PurePosixPath("inputs/case.inp"),
+            )
+            config = {
+                "partitions": [
+                    {"name": "p", "cores_per_node": 1, "max_nodes": 1}
+                ],
+                "solvers": {
+                    "python": {
+                        "versions": {"3.11": {}},
+                        "input_extensions": [".inp"],
+                        "command_template": "{executable} {input_file}",
+                    }
+                },
+            }
+
+            valid = validate_job_spec(spec, config)
+            self.assertTrue(valid.is_valid, valid.errors)
+
+            spec.hpc_workdir = ""
+            no_workdir = validate_job_spec(spec, config)
+            self.assertTrue(any("HPC work directory" in e for e in no_workdir.errors))
+
+            spec.hpc_workdir = "/home/user/case"
+            spec.input_files = [PurePosixPath("../outside.inp")]
+            spec.main_input_file = PurePosixPath("../outside.inp")
+            unsafe = validate_job_spec(spec, config)
+            self.assertTrue(any("safe paths" in e for e in unsafe.errors))
 
 
 if __name__ == "__main__":

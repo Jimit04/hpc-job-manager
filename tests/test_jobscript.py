@@ -1,7 +1,7 @@
 """Tests for safe Slurm job-script rendering."""
 
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from hpcjm.core.jobscript import render_job_script
 from hpcjm.core.models import JobSpec
@@ -57,6 +57,53 @@ class JobScriptTests(unittest.TestCase):
                 {"command_template": "{custom_command}"},
                 {"executable": "", "env_setup": []},
             )
+
+    def test_hpc_main_input_keeps_relative_subdirectory(self):
+        spec = JobSpec(
+            job_name="model",
+            solver="python",
+            solver_version="3.11",
+            partition="partition",
+            nodes=1,
+            tasks_per_node=1,
+            threads=1,
+            local_workdir=Path("."),
+            hpc_workdir="/home/user/model",
+            input_source="hpc",
+            input_files=[PurePosixPath("inputs/case file.py")],
+            main_input_file=PurePosixPath("inputs/case file.py"),
+        )
+
+        script = render_job_script(
+            spec,
+            {"command_template": "{executable} {input_file}"},
+            {"executable": "python", "env_setup": []},
+        )
+
+        self.assertIn("'inputs/case file.py'", script)
+
+    def test_local_main_input_keeps_uploaded_subdirectory(self):
+        spec = JobSpec(
+            job_name="model",
+            solver="python",
+            solver_version="3.11",
+            partition="partition",
+            nodes=1,
+            tasks_per_node=1,
+            threads=1,
+            local_workdir=Path("."),
+            hpc_workdir="/home/user/model",
+            input_files=[Path("nested/case.py")],
+            main_input_file=Path("nested/case.py"),
+        )
+
+        script = render_job_script(
+            spec,
+            {"command_template": "{executable} {input_file}"},
+            {"executable": "python", "env_setup": []},
+        )
+
+        self.assertIn("python nested/case.py", script)
 
 
 if __name__ == "__main__":

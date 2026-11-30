@@ -15,8 +15,7 @@ class PathsTests(unittest.TestCase):
 
             self.assertEqual(paths["root"], root)
             self.assertTrue(paths["config"].name == "config.yaml")
-            for directory_name in ("presets", "jobs", "scripts", "cache",
-                                   "temp", "logs"):
+            for directory_name in ("jobs", "scripts", "cache", "temp", "logs"):
                 self.assertTrue(paths[directory_name].is_dir())
 
 

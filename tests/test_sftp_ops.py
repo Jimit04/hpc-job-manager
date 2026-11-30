@@ -17,6 +17,7 @@ from hpcjm.core.sftp_ops import (
     read_remote_file_chunk,
     remote_child_path,
     upload_files,
+    validate_remote_input_files,
 )
 
 
@@ -39,6 +40,47 @@ class SFTPOperationTests(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(ValueError):
                     remote_child_path("/work/job", path)
+
+    def test_validates_hpc_input_directory_and_regular_files(self):
+        class FakeSFTP:
+            def stat(self, path):
+                attributes = paramiko.SFTPAttributes()
+                if path == "/work/job":
+                    attributes.st_mode = stat.S_IFDIR | 0o755
+                else:
+                    attributes.st_mode = stat.S_IFREG | 0o644
+                return attributes
+
+        class FakeConnection:
+            @contextmanager
+            def open_sftp(self):
+                yield FakeSFTP()
+
+        validate_remote_input_files(
+            FakeConnection(), "/work/job", ["nested/case.inp"]
+        )
+
+        with self.assertRaises(ValueError):
+            validate_remote_input_files(
+                FakeConnection(), "/work/job", ["../outside.inp"]
+            )
+
+    def test_rejects_hpc_input_workdir_that_is_not_a_directory(self):
+        class FakeSFTP:
+            def stat(self, _path):
+                attributes = paramiko.SFTPAttributes()
+                attributes.st_mode = stat.S_IFREG | 0o644
+                return attributes
+
+        class FakeConnection:
+            @contextmanager
+            def open_sftp(self):
+                yield FakeSFTP()
+
+        with self.assertRaises(NotADirectoryError):
+            validate_remote_input_files(
+                FakeConnection(), "/work/job", ["case.inp"]
+            )
 
     def test_list_directory_returns_folders_before_files(self):
         class FakeSFTP:

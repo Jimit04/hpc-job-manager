@@ -519,3 +519,182 @@ class RemoteDirectoryBrowser:
             return bool(self.window.winfo_exists())
         except tk.TclError:
             return False
+
+
+class RemoteFileBrowser:
+    """Select existing files below an HPC working directory over SFTP."""
+
+    def __init__(self, app, root_path: str, on_select) -> None:
+        self.app = app
+        self.root_path = root_path
+        self.on_select = on_select
+        self.current_path = root_path
+        self.entries = []
+        self.selected_files = []
+        self.window = tk.Toplevel(app.root)
+        self.window.title("Select HPC input files")
+        self.window.minsize(520, 360)
+        self.window.transient(app.root)
+        self.window.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.window.columnconfigure(0, weight=1)
+        self.window.rowconfigure(2, weight=1)
+
+        path_frame = ttk.Frame(self.window, padding=(10, 10, 10, 4))
+        path_frame.grid(row=0, column=0, sticky="ew")
+        path_frame.columnconfigure(1, weight=1)
+        self.up_button = ttk.Button(path_frame, text="Up", command=self.go_up)
+        self.up_button.grid(row=0, column=0, padx=(0, 6))
+        self.path_var = tk.StringVar(value=root_path)
+        self.path_entry = ttk.Entry(
+            path_frame, textvariable=self.path_var, state="readonly"
+        )
+        self.path_entry.grid(row=0, column=1, sticky="ew")
+        ttk.Button(path_frame, text="Refresh", command=self.refresh).grid(
+            row=0, column=2, padx=(6, 0)
+        )
+
+        self.status_var = tk.StringVar(value="Loading HPC files...")
+        ttk.Label(
+            self.window, textvariable=self.status_var, padding=(10, 4)
+        ).grid(row=1, column=0, sticky="ew")
+        list_frame = ttk.Frame(self.window, padding=(10, 4))
+        list_frame.grid(row=2, column=0, sticky="nsew")
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        self.file_list = tk.Listbox(
+            list_frame, selectmode=tk.EXTENDED, activestyle="dotbox"
+        )
+        self.file_list.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(
+            list_frame, orient=tk.VERTICAL, command=self.file_list.yview
+        )
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.file_list.configure(yscrollcommand=scrollbar.set)
+        self.file_list.bind("<Double-Button-1>", self.enter_selected)
+
+        buttons = ttk.Frame(self.window, padding=10)
+        buttons.grid(row=3, column=0, sticky="ew")
+        ttk.Button(buttons, text="Cancel", command=self._cancel).pack(
+            side=tk.RIGHT, padx=(6, 0)
+        )
+        ttk.Button(buttons, text="Done", command=self._finish).pack(
+            side=tk.RIGHT
+        )
+        ttk.Button(
+            buttons, text="Add selected files", command=self.add_selected
+        ).pack(side=tk.LEFT)
+        self.window.grab_set()
+        self.refresh()
+
+    def refresh(self):
+        requested_path = self.current_path
+        self.status_var.set("Loading HPC files...")
+        self.file_list.delete(0, tk.END)
+
+        def operation():
+            with self.app.connection.open_sftp() as sftp:
+                root = sftp.normalize(self.root_path)
+                current = sftp.normalize(requested_path)
+                if (
+                    not root.startswith("/")
+                    or not current.startswith("/")
+                    or not _remote_path_is_within(root, current)
+                ):
+                    raise ValueError(
+                        "HPC file browsing must remain inside the selected "
+                        "HPC work directory."
+                    )
+                attributes = sftp.listdir_attr(current)
+            entries = []
+            for entry in attributes:
+                if entry.filename in (".", "..") or stat.S_ISLNK(entry.st_mode):
+                    continue
+                if stat.S_ISDIR(entry.st_mode):
+                    entries.append((entry.filename, True))
+                elif stat.S_ISREG(entry.st_mode):
+                    entries.append((entry.filename, False))
+            entries.sort(key=lambda item: (not item[1], item[0].lower()))
+            return root, current, entries
+
+        self.app._start_worker(
+            "Browsing HPC input files...",
+            operation,
+            on_success=self._show_directory,
+        )
+
+    def _show_directory(self, result):
+        if not self._is_open():
+            return
+        self.root_path, self.current_path, self.entries = result
+        self.path_var.set(self.current_path)
+        self.file_list.delete(0, tk.END)
+        for name, is_directory in self.entries:
+            prefix = "[Folder] " if is_directory else "[File] "
+            self.file_list.insert(tk.END, prefix + name)
+        self.up_button.configure(
+            state=(
+                tk.DISABLED if self.current_path == self.root_path
+                else tk.NORMAL
+            )
+        )
+        self._update_status()
+
+    def go_up(self):
+        if self.current_path == self.root_path:
+            return
+        parent = posixpath.dirname(self.current_path.rstrip("/")) or "/"
+        if not _remote_path_is_within(self.root_path, parent):
+            parent = self.root_path
+        self.current_path = parent
+        self.refresh()
+
+    def enter_selected(self, _event=None):
+        selection = self.file_list.curselection()
+        if not selection:
+            return
+        name, is_directory = self.entries[selection[0]]
+        if is_directory:
+            self.current_path = posixpath.join(self.current_path, name)
+            self.refresh()
+
+    def add_selected(self):
+        for index in self.file_list.curselection():
+            name, is_directory = self.entries[index]
+            if is_directory:
+                continue
+            full_path = posixpath.join(self.current_path, name)
+            relative_path = posixpath.relpath(full_path, self.root_path)
+            if relative_path not in self.selected_files:
+                self.selected_files.append(relative_path)
+        self._update_status()
+
+    def _update_status(self):
+        self.status_var.set(
+            "{0} item(s) here; {1} file(s) selected".format(
+                len(self.entries), len(self.selected_files)
+            )
+        )
+
+    def _finish(self):
+        if self.on_select is not None:
+            self.on_select(list(self.selected_files), self.root_path)
+        self.window.destroy()
+
+    def _cancel(self):
+        self.window.destroy()
+
+    def _is_open(self):
+        try:
+            return bool(self.window.winfo_exists())
+        except tk.TclError:
+            return False
+
+
+def _remote_path_is_within(root: str, path: str) -> bool:
+    normalized_root = posixpath.normpath(root)
+    normalized_path = posixpath.normpath(path)
+    return (
+        normalized_path == normalized_root
+        or normalized_root == "/"
+        or normalized_path.startswith(normalized_root.rstrip("/") + "/")
+    )

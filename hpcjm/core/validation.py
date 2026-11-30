@@ -3,7 +3,7 @@
 import posixpath
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Optional
 import logging
 
@@ -50,6 +50,12 @@ def validate_job_spec(
             "HPC work directory must be an absolute POSIX path without '..', "
             "or be left blank to create a job directory under the HPC home."
         )
+    if spec.input_source not in ("local", "hpc"):
+        result.errors.append("Input source must be either local or HPC.")
+    if spec.input_source == "hpc" and not spec.hpc_workdir:
+        result.errors.append(
+            "Choose an existing HPC work directory when selecting HPC files."
+        )
 
     if solver is None:
         result.errors.append("Selected solver is not configured.")
@@ -95,16 +101,25 @@ def validate_job_spec(
 
     all_files = []
     existing_input_paths = set()
+    remote_input_paths = set()
     for source in input_files:
-        path = Path(source)
-        if path.is_file():
-            existing_input_paths.add(_normalized_local_path(path))
+        if spec.input_source == "hpc":
+            remote_path = str(source)
+            if not _is_safe_relative_posix_path(remote_path):
+                result.errors.append(
+                    "HPC input files must be safe paths relative to the HPC "
+                    "work directory: {0}".format(remote_path)
+                )
+                continue
+            remote_input_paths.add(remote_path)
+            all_files.append(PurePosixPath(remote_path))
+            continue
 
-    for source in input_files:
         path = Path(source)
         if not path.is_file():
             result.errors.append("File does not exist: {0}".format(path))
             continue
+        existing_input_paths.add(_normalized_local_path(path))
         all_files.append(path)
         try:
             if path.stat().st_size > LARGE_FILE_WARNING_BYTES:
@@ -115,26 +130,31 @@ def validate_job_spec(
             result.errors.append("Could not read file metadata: {0}".format(path))
 
     if spec.main_input_file is not None:
-        if (
-            _normalized_local_path(Path(spec.main_input_file))
-            not in existing_input_paths
-        ):
+        if spec.input_source == "hpc":
+            if str(spec.main_input_file) not in remote_input_paths:
+                result.errors.append(
+                    "Main input file must be in the input file list."
+                )
+        elif _normalized_local_path(Path(spec.main_input_file)) not in existing_input_paths:
             result.errors.append("Main input file must be in the input file list.")
     elif input_files and not is_direct_command:
         result.errors.append("Select a main input file.")
 
-    remote_targets: Dict[str, Path] = {}
+    remote_targets: Dict[str, str] = {}
     for path in all_files:
-        target = remote_relative_path(path, local_workdir)
-        existing_source = remote_targets.get(target)
-        if existing_source is not None:
+        target = (
+            path.as_posix()
+            if spec.input_source == "hpc"
+            else remote_relative_path(path, local_workdir)
+        )
+        if target in remote_targets:
             result.errors.append(
                 "Multiple local files map to the same remote path: {0}".format(
                     target
                 )
             )
         else:
-            remote_targets[target] = path
+            remote_targets[target] = str(path)
 
     if (
         not JOB_NAME_PATTERN.match(spec.job_name or "")
@@ -148,7 +168,7 @@ def validate_job_spec(
     ).strip():
         result.errors.append("Solver command template is missing.")
     allowed_extensions = solver.get("input_extensions", [])
-    for path in input_files:
+    for path in all_files:
         if (
             allowed_extensions
             and path.suffix.lower() not in
@@ -193,5 +213,21 @@ def _is_safe_absolute_posix_path(value: str) -> bool:
         return False
     return (
         not any(part == ".." for part in value.split("/"))
+        and posixpath.normpath(value) == value
+    )
+
+
+def _is_safe_relative_posix_path(value: str) -> bool:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("/")
+        or "\\" in value
+        or "\x00" in value
+    ):
+        return False
+    parts = value.split("/")
+    return (
+        all(part not in ("", ".", "..") for part in parts)
         and posixpath.normpath(value) == value
     )

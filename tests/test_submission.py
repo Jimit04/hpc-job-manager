@@ -3,7 +3,7 @@
 import tempfile
 import unittest
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 from hpcjm.core.jobstore import JobStore
@@ -152,6 +152,34 @@ class SubmissionTests(unittest.TestCase):
             connection.commands,
             ["cd -- /home/user/case && sbatch --parsable case.sbatch"],
         )
+
+    def test_hpc_inputs_are_validated_and_not_uploaded(self):
+        self.spec.input_source = "hpc"
+        self.spec.input_files = [PurePosixPath("inputs/case.py")]
+        self.spec.main_input_file = PurePosixPath("inputs/case.py")
+        connection = FakeConnection((0, "45680\n", ""))
+        with patch(
+            "hpcjm.core.submission.validate_remote_input_files"
+        ) as validate_remote, patch(
+            "hpcjm.core.submission.make_directory_tree"
+        ) as make_dirs, patch(
+            "hpcjm.core.submission.upload_files"
+        ) as upload, patch(
+            "hpcjm.core.submission.upload_file"
+        ) as upload_script:
+            record = submit_job(
+                self.spec, self.config, connection, self.store
+            )
+
+        validate_remote.assert_called_once_with(
+            connection, "/home/user/case", ["inputs/case.py"]
+        )
+        make_dirs.assert_not_called()
+        upload.assert_not_called()
+        upload_script.assert_called_once()
+        self.assertEqual(record.input_source, "hpc")
+        self.assertEqual(record.input_files, ["inputs/case.py"])
+        self.assertEqual(record.main_input_file, "inputs/case.py")
 
 
 if __name__ == "__main__":

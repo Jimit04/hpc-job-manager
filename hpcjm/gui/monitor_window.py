@@ -33,7 +33,7 @@ class MonitorWindowMixin:
         self._clear_content()
         self.root.title("HPC Job Manager - Monitor")
         self.content.columnconfigure(0, weight=1)
-        self.content.rowconfigure(4, weight=1)
+        self.content.rowconfigure(3, weight=1)
         heading = ttk.Frame(self.content)
         heading.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         ttk.Label(
@@ -58,38 +58,8 @@ class MonitorWindowMixin:
         ttk.Button(controls, text="Refresh", command=self.refresh_monitor).pack(
             side=tk.LEFT, padx=6
         )
-        ttk.Button(
-            controls, text="Terminate selected", command=self.terminate_selected
-        ).pack(side=tk.LEFT, padx=6)
-        ttk.Button(
-            controls, text="Remove local record", command=self.remove_selected
-        ).pack(side=tk.LEFT, padx=6)
-        ttk.Button(
-            controls, text="Retrieve files", command=self.retrieve_selected
-        ).pack(side=tk.LEFT, padx=6)
-        file_actions = ttk.Frame(self.content)
-        file_actions.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        ttk.Button(
-            file_actions, text="View Slurm log", command=self.view_slurm_log
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(
-            file_actions, text="Watch Slurm log", command=self.watch_slurm_log
-        ).pack(side=tk.LEFT, padx=6)
-        ttk.Button(
-            file_actions, text="Watch monitor file", command=self.watch_monitor_file
-        ).pack(side=tk.LEFT, padx=6)
-        ttk.Button(
-            file_actions, text="Clone / resubmit", command=self.clone_selected
-        ).pack(side=tk.LEFT, padx=6)
-        self.cancel_retrieval_button = ttk.Button(
-            file_actions,
-            text="Cancel retrieval",
-            command=self.cancel_retrieval,
-            state=tk.DISABLED,
-        )
-        self.cancel_retrieval_button.pack(side=tk.RIGHT, padx=6)
         progress_frame = ttk.Frame(self.content)
-        progress_frame.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        progress_frame.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         progress_frame.columnconfigure(0, weight=1)
         self.retrieval_progress_var = tk.StringVar(value="No retrieval in progress")
         ttk.Label(
@@ -101,9 +71,19 @@ class MonitorWindowMixin:
         self.retrieval_progress_bar.grid(
             row=1, column=0, sticky="ew", pady=(4, 0)
         )
+        self.cancel_retrieval_button = ttk.Button(
+            progress_frame,
+            text="Cancel retrieval",
+            command=self.cancel_retrieval,
+            state=tk.DISABLED,
+        )
+        self.cancel_retrieval_button.grid(
+            row=0, column=1, rowspan=2, sticky="e", padx=(8, 0)
+        )
         columns = (
             "job_id", "job_name", "state", "solver", "partition",
             "nodes", "elapsed", "submitted", "hpc_workdir", "retrieved",
+            "actions",
         )
         self.tree = ttk.Treeview(
             self.content, columns=columns, show="headings", selectmode="browse"
@@ -119,21 +99,25 @@ class MonitorWindowMixin:
             "submitted": "Submitted",
             "hpc_workdir": "HPC directory",
             "retrieved": "Retrieved",
+            "actions": "Actions",
         }
         widths = {
             "job_id": 80, "job_name": 120, "state": 110, "solver": 100,
             "partition": 110, "nodes": 55, "elapsed": 90, "submitted": 140,
-            "hpc_workdir": 240, "retrieved": 70,
+            "hpc_workdir": 240, "retrieved": 70, "actions": 90,
         }
         for column in columns:
             self.tree.heading(column, text=headings[column])
             self.tree.column(column, width=widths[column], minwidth=50)
+        self.action_column = "#{0}".format(len(columns))
+        self.tree.bind("<Button-1>", self._on_monitor_tree_click)
+        self.tree.bind("<Button-3>", self._on_monitor_tree_context_click)
         scroll = ttk.Scrollbar(
             self.content, orient=tk.VERTICAL, command=self.tree.yview
         )
         self.tree.configure(yscrollcommand=scroll.set)
-        self.tree.grid(row=4, column=0, sticky="nsew")
-        scroll.grid(row=4, column=1, sticky="ns")
+        self.tree.grid(row=3, column=0, sticky="nsew")
+        scroll.grid(row=3, column=1, sticky="ns")
         self.refresh_monitor()
         self._schedule_monitor_refresh()
 
@@ -204,8 +188,77 @@ class MonitorWindowMixin:
                     row.get("submitted_at", ""),
                     row.get("hpc_workdir", ""),
                     "Yes" if row.get("retrieved") else "No",
+                    "Actions...",
                 ),
             )
+
+    def _on_monitor_tree_click(self, event):
+        if (
+            self.tree.identify_region(event.x, event.y) == "cell"
+            and self.tree.identify_column(event.x) == self.action_column
+        ):
+            job_id = self.tree.identify_row(event.y)
+            if job_id:
+                self._show_job_action_menu(job_id, event.x_root, event.y_root)
+                return "break"
+
+    def _on_monitor_tree_context_click(self, event):
+        job_id = self.tree.identify_row(event.y)
+        if job_id:
+            self._show_job_action_menu(job_id, event.x_root, event.y_root)
+            return "break"
+
+    def _show_job_action_menu(self, job_id, x, y):
+        self.tree.selection_set(job_id)
+        actions = self._job_actions(job_id)
+        menu = tk.Menu(self.tree, tearoff=False)
+        if actions:
+            for label, callback in actions:
+                menu.add_command(
+                    label=label,
+                    command=lambda action=callback, selected_id=job_id: (
+                        self._invoke_job_action(selected_id, action)
+                    ),
+                )
+        else:
+            menu.add_command(label="No actions available", state=tk.DISABLED)
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _invoke_job_action(self, job_id, callback):
+        if self.tree.exists(job_id):
+            self.tree.selection_set(job_id)
+            callback()
+
+    def _job_actions(self, job_id):
+        row = self.last_records.get(job_id, {})
+        record = self.store.load(job_id)
+        state = _normalized_state(row.get("state", "UNKNOWN"))
+        active = state not in TERMINAL_STATES
+        has_workdir = bool(
+            row.get("hpc_workdir")
+            or (record is not None and record.hpc_workdir)
+        )
+        actions = []
+        if active:
+            actions.append(("Cancel job", self.terminate_selected))
+        if has_workdir:
+            actions.extend([
+                ("View Slurm log", self.view_slurm_log),
+                ("Watch Slurm log", self.watch_slurm_log),
+            ])
+        if record is not None and record.monitor_file:
+            actions.append(("Watch monitor file", self.watch_monitor_file))
+        if not active and record is not None:
+            actions.append(("Retrieve files", self.retrieve_selected))
+        if record is not None:
+            actions.extend([
+                ("Clone / resubmit", self.clone_selected),
+                ("Remove local record", self.remove_selected),
+            ])
+        return actions
 
     def terminate_selected(self):
         job_id = self._selected_job_id()
@@ -359,38 +412,50 @@ class MonitorWindowMixin:
         if not hasattr(self, "input_list"):
             return
         self.local_dir_var.set(record.local_workdir)
-        self.remote_dir_var.set("")
+        input_source = record.input_source or "local"
+        self.input_source_var.set(input_source)
+        self.remote_dir_var.set(
+            record.hpc_workdir if input_source == "hpc" else ""
+        )
         self.solver_var.set(record.solver)
         self.version_var.set(record.solver_version)
         self.partition_var.set(record.partition)
         self.nodes_var.set(str(record.nodes))
         self.tasks_var.set(str(record.tasks_per_node))
         self.threads_var.set(str(record.threads))
-        self.command_var.set(record.command if record.solver == "command" else "")
+        self.command_text.delete("1.0", tk.END)
+        if record.solver == "command":
+            self.command_text.insert("1.0", record.command)
 
         local_paths = {}
         missing_paths = []
-        for relative_path in record.input_files:
-            relative = PurePosixPath(relative_path)
-            if (
-                relative.is_absolute()
-                or not relative.parts
-                or "\\" in relative_path
-                or "\x00" in relative_path
-                or any(":" in part for part in relative.parts)
-                or any(part in ("", ".", "..") for part in relative.parts)
-            ):
-                missing_paths.append(relative_path)
-                continue
-            local_path = Path(record.local_workdir).joinpath(*relative.parts)
-            local_paths[relative_path] = local_path
-            self.input_list.insert(tk.END, str(local_path))
-            if not local_path.is_file():
-                missing_paths.append(str(local_path))
+        if input_source == "hpc":
+            self.hpc_input_files = list(record.input_files)
+            self.hpc_input_root = record.hpc_workdir.rstrip("/") or "/"
+        else:
+            for relative_path in record.input_files:
+                relative = PurePosixPath(relative_path)
+                if (
+                    relative.is_absolute()
+                    or not relative.parts
+                    or "\\" in relative_path
+                    or "\x00" in relative_path
+                    or any(":" in part for part in relative.parts)
+                    or any(part in ("", ".", "..") for part in relative.parts)
+                ):
+                    missing_paths.append(relative_path)
+                    continue
+                local_path = Path(record.local_workdir).joinpath(*relative.parts)
+                local_paths[relative_path] = local_path
+                self.local_input_files.append(str(local_path))
+                if not local_path.is_file():
+                    missing_paths.append(str(local_path))
         self._update_file_values()
-        main_path = local_paths.get(record.main_input_file)
-        if main_path is not None:
-            self.main_file_var.set(str(main_path))
+        self._update_submit_review()
+        if input_source == "hpc":
+            self.main_file_var.set(record.main_input_file)
+        elif record.main_input_file in local_paths:
+            self.main_file_var.set(record.main_input_file)
 
         suffix = "_clone_" + uuid4().hex[:6]
         self.job_name_var.set(record.job_name[:64 - len(suffix)] + suffix)
@@ -398,11 +463,17 @@ class MonitorWindowMixin:
         self.status_var.set(
             "Cloned job settings. Review inputs and submit when ready."
         )
-        message = (
-            "The submission form is filled with this job's settings. "
-            "The HPC directory is blank so submission creates a separate "
-            "job-named directory. Review the inputs before submitting."
-        )
+        message = "The submission form is filled with this job's settings. "
+        if input_source == "hpc":
+            message += (
+                "The existing HPC files and work directory will be reused. "
+                "Review outputs carefully before submitting."
+            )
+        else:
+            message += (
+                "The HPC directory is blank so submission creates a separate "
+                "job-named directory. Review the inputs before submitting."
+            )
         if missing_paths:
             message += "\n\nMissing or unsafe local input paths:\n" + "\n".join(
                 missing_paths
