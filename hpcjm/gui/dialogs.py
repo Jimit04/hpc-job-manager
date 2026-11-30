@@ -676,6 +676,7 @@ class RemoteFileBrowser:
         )
 
     def _finish(self):
+        self.add_selected()
         if self.on_select is not None:
             self.on_select(list(self.selected_files), self.root_path)
         self.window.destroy()

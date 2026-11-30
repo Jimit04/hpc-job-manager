@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 
+from hpcjm.gui.dialogs import RemoteFileBrowser
 from hpcjm.gui.submit_form import SubmitFormMixin
 
 
@@ -21,6 +22,21 @@ class CommandText:
 
     def get(self, _start, _end):
         return self.value
+
+
+class SelectionList:
+    def curselection(self):
+        return (0,)
+
+
+class StatusValue:
+    def set(self, _value):
+        pass
+
+
+class Window:
+    def destroy(self):
+        pass
 
 
 class SubmitFormTests(unittest.TestCase):
@@ -93,6 +109,25 @@ class SubmitFormTests(unittest.TestCase):
                 form._collect_spec().custom_command,
                 "module load solver\nrun model.inp",
             )
+
+    def test_hpc_picker_done_adds_highlighted_file(self):
+        selected = []
+        browser = RemoteFileBrowser.__new__(RemoteFileBrowser)
+        browser.root_path = "/home/user/case"
+        browser.current_path = "/home/user/case/inputs"
+        browser.entries = [("case.inp", False)]
+        browser.selected_files = []
+        browser.file_list = SelectionList()
+        browser.status_var = StatusValue()
+        browser.on_select = lambda paths, root: selected.append((paths, root))
+        browser.window = Window()
+
+        browser._finish()
+
+        self.assertEqual(
+            selected,
+            [(["inputs/case.inp"], "/home/user/case")],
+        )
 
 
 if __name__ == "__main__":
