@@ -15,6 +15,7 @@ from hpcjm.core.paths import ensure_app_data_dirs
 from hpcjm.core.retrieval import RetrievalSummary
 from hpcjm.core.ssh_client import HPCSSHClient, HostKeyVerificationError
 from hpcjm.core.submission import SubmissionError
+from hpcjm.core.terminal import build_ssh_terminal_command, launch_ssh_terminal
 from hpcjm.gui.constants import LOGGER, MONITOR_WATCH_INTERVAL_MS
 from hpcjm.gui.dialogs import MonitorWatchWindow
 from hpcjm.gui.monitor_window import MonitorWindowMixin
@@ -162,11 +163,46 @@ class SubmitWindow(SubmitFormMixin, MonitorWindowMixin):
         view_menu.add_command(label="Submit job", command=self.show_submit)
         view_menu.add_command(label="Monitor jobs", command=self.show_monitor)
         menu.add_cascade(label="View", menu=view_menu)
+        tools_menu = tk.Menu(menu, tearoff=False)
+        tools_menu.add_command(
+            label="Open HPC terminal", command=self.open_hpc_terminal
+        )
+        menu.add_cascade(label="Tools", menu=tools_menu)
         menu.add_command(
             label="Open config",
             command=lambda: _open_config(self.paths["config"], LOGGER),
         )
         self.root.configure(menu=menu)
+
+    def open_hpc_terminal(self):
+        if self.busy:
+            messagebox.showinfo(
+                "Operation in progress",
+                "Wait for the current HPC operation before opening a terminal.",
+                parent=self.root,
+            )
+            return
+        try:
+            command = build_ssh_terminal_command(
+                self.config["connection"], self.paths["known_hosts"]
+            )
+        except (FileNotFoundError, KeyError, TypeError, ValueError, OSError) as exc:
+            messagebox.showerror(
+                "Could not open HPC terminal", str(exc), parent=self.root
+            )
+            return
+
+        def operation():
+            self.connection.connect()
+            return launch_ssh_terminal(command)
+
+        self._start_worker(
+            "Verifying HPC connection and opening terminal...",
+            operation,
+            on_success=lambda _process: self.status_var.set(
+                "HPC terminal opened in a separate console."
+            ),
+        )
 
     def _clear_content(self):
         for child in self.content.winfo_children():

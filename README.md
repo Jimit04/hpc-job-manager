@@ -47,6 +47,17 @@ python hpc_submit.py
 python hpc_monitor.py
 ```
 
+### Open an HPC terminal
+
+Choose **Tools > Open HPC terminal** to open an interactive SSH shell in a
+separate Windows console. The app verifies the connection first and the
+terminal uses the same trusted-host database and configured SSH host, port,
+username, and authentication method. The terminal stays open if SSH exits so
+you can inspect errors or retry. Windows OpenSSH Client must be installed.
+Passwords and key passphrases are prompted for by the SSH clients and are not
+passed as command-line arguments; password authentication may prompt once in
+the app and again in the terminal.
+
 ### Submit a job
 
 The Submit window is a single form. Choose the required local work directory,
@@ -112,6 +123,8 @@ logs, and temporary downloads under `%APPDATA%\HPCJobManager\`.
 - Watch a solver monitor file in the GUI, refreshing it every five seconds.
 - Show Windows desktop toast notifications when Monitor detects a job-state
   transition.
+- Open an interactive HPC shell in a separate Windows console using the
+  configured SSH connection and trusted host keys.
 - Enforce explicit SSH host-key trust and log application activity.
 
 ## Upcoming features
