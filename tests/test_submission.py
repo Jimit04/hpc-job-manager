@@ -68,7 +68,7 @@ class SubmissionTests(unittest.TestCase):
                     },
                     "input_extensions": [".py"],
                     "command_template": "{executable} {input_file}",
-                    "monitor_file": "",
+                    "monitor_file": "{input_stem}.monitor",
                 }
             },
         }
@@ -120,6 +120,10 @@ class SubmissionTests(unittest.TestCase):
             ["case.py", "material.inc"],
         )
         self.assertEqual(self.store.load("45678").job_name, "case")
+        self.assertEqual(record.monitor_file, "case.monitor")
+        self.assertEqual(
+            self.store.load("45678").monitor_file, "case.monitor"
+        )
         self.assertTrue((self.root / "scripts" / "45678.sbatch").exists())
 
     def test_sbatch_error_preserves_troubleshooting_script(self):
@@ -180,6 +184,7 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(record.input_source, "hpc")
         self.assertEqual(record.input_files, ["inputs/case.py"])
         self.assertEqual(record.main_input_file, "inputs/case.py")
+        self.assertEqual(record.monitor_file, "case.monitor")
 
 
 if __name__ == "__main__":

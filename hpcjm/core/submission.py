@@ -162,15 +162,20 @@ def submit_job(
             else [PurePosixPath(str(path)).as_posix() for path in spec.input_files]
         )
         monitor_template = solver.get("monitor_file", "")
+        monitor_input_path = None
+        if spec.main_input_file is not None:
+            monitor_input_path = (
+                PurePosixPath(str(spec.main_input_file))
+                if spec.input_source == "hpc"
+                else Path(spec.main_input_file)
+            )
         monitor_values = {
             "executable": version.get("executable", ""),
             "input_file": (
-                PurePosixPath(str(spec.main_input_file)).name
-                if spec.main_input_file else ""
+                monitor_input_path.name if monitor_input_path else ""
             ),
             "input_stem": (
-                PurePosixPath(str(spec.main_input_file)).stem
-                if spec.main_input_file else ""
+                monitor_input_path.stem if monitor_input_path else ""
             ),
             "job_name": spec.job_name,
             "nodes": spec.nodes,
