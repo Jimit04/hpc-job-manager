@@ -336,12 +336,15 @@ class SlurmLogWatchWindow:
 
 
 class RemoteDirectoryBrowser:
-    """Asynchronous SFTP directory picker for the Submit form."""
+    """Asynchronous SFTP directory picker with an optional selection callback."""
 
-    def __init__(self, app, initial_path: str) -> None:
+    def __init__(self, app, initial_path: str, on_select=None) -> None:
         self.app = app
+        self.on_select = on_select
         self.window = tk.Toplevel(app.root)
-        self.window.title("Browse HPC directories")
+        self.window.title(
+            "Select HPC directory" if on_select else "Browse HPC directories"
+        )
         # self.window.geometry("620x480")
         self.window.minsize(480, 340)
         self.window.transient(app.root)
@@ -368,9 +371,10 @@ class RemoteDirectoryBrowser:
         ttk.Button(actions, text="Refresh", command=self.refresh).pack(
             side=tk.LEFT, padx=(0, 6)
         )
-        ttk.Button(actions, text="New folder", command=self.create_folder).pack(
-            side=tk.LEFT
-        )
+        if on_select is None:
+            ttk.Button(
+                actions, text="New folder", command=self.create_folder
+            ).pack(side=tk.LEFT)
         self.status_var = tk.StringVar(value="Connect to HPC to list directories.")
         ttk.Label(actions, textvariable=self.status_var).pack(
             side=tk.RIGHT, padx=4
@@ -397,7 +401,9 @@ class RemoteDirectoryBrowser:
             side=tk.RIGHT, padx=(6, 0)
         )
         ttk.Button(
-            buttons, text="Select this folder", command=self.select_folder
+            buttons,
+            text="Select folder" if on_select else "Select this folder",
+            command=self.select_folder,
         ).pack(side=tk.RIGHT)
         self.window.grab_set()
         self.refresh()
@@ -511,7 +517,10 @@ class RemoteDirectoryBrowser:
                 parent=self.window,
             )
             return
-        self.app.remote_dir_var.set(current_path)
+        if self.on_select is not None:
+            self.on_select(current_path)
+        else:
+            self.app.remote_dir_var.set(current_path)
         self.window.destroy()
 
     def _is_open(self):

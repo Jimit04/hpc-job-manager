@@ -1,5 +1,6 @@
 """Job monitor view and monitor-specific actions."""
 
+import posixpath
 import re
 import threading
 import tkinter as tk
@@ -9,10 +10,19 @@ from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
 from hpcjm.core.retrieval import retrieve_workdir
-from hpcjm.core.sftp_ops import download_file, remote_child_path
+from hpcjm.core.sftp_ops import (
+    clean_remote_directory,
+    download_file,
+    inspect_remote_directory,
+    remote_child_path,
+)
 from hpcjm.core.slurm import SlurmClient
 from hpcjm.gui.constants import LOGGER, TERMINAL_STATES
-from hpcjm.gui.dialogs import MonitorWatchWindow, SlurmLogWatchWindow
+from hpcjm.gui.dialogs import (
+    MonitorWatchWindow,
+    RemoteDirectoryBrowser,
+    SlurmLogWatchWindow,
+)
 from hpcjm.gui.notifications import notify_job_state
 
 
@@ -58,6 +68,11 @@ class MonitorWindowMixin:
         ttk.Button(controls, text="Refresh", command=self.refresh_monitor).pack(
             side=tk.LEFT, padx=6
         )
+        ttk.Button(
+            controls,
+            text="HPC cleanup",
+            command=self.clean_selected_directory,
+        ).pack(side=tk.LEFT, padx=6)
         progress_frame = ttk.Frame(self.content)
         progress_frame.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         progress_frame.columnconfigure(0, weight=1)
@@ -156,6 +171,118 @@ class MonitorWindowMixin:
             return local_records, live_records, accounting
 
         self._start_worker("Refreshing job list...", operation)
+
+    def clean_selected_directory(self):
+        if self.busy:
+            messagebox.showinfo(
+                "Operation in progress",
+                "Wait for the current HPC operation before opening the directory browser.",
+                parent=self.root,
+            )
+            return
+        initial_path = self.config.get("defaults", {}).get("hpc_workdir", "")
+        RemoteDirectoryBrowser(
+            self,
+            initial_path,
+            on_select=self._inspect_directory_for_cleanup,
+        )
+
+    def _inspect_directory_for_cleanup(self, remote_directory):
+        try:
+            conflicts = self._active_directory_conflicts(remote_directory)
+        except (OSError, TypeError, ValueError) as exc:
+            messagebox.showerror(
+                "Could not check active HPC jobs",
+                "The selected directory was not scanned because the local "
+                "job records could not be checked:\n\n{0}".format(exc),
+                parent=self.root,
+            )
+            return
+        if conflicts:
+            messagebox.showwarning(
+                "Directory contains an active job",
+                "Cleanup is blocked because this directory overlaps the "
+                "work directory of an active or unknown-state job:\n\n{0}"
+                .format("\n".join(conflicts)),
+                parent=self.root,
+            )
+            return
+        self._start_worker(
+            "Scanning HPC directory...",
+            lambda: inspect_remote_directory(
+                self.connection, remote_directory
+            ),
+            on_success=lambda snapshot: self._confirm_directory_cleanup(
+                remote_directory, snapshot
+            ),
+        )
+
+    def _active_directory_conflicts(self, remote_directory):
+        target = posixpath.normpath(remote_directory)
+        conflicts = []
+        for record in self.store.load_all():
+            row = self.last_records.get(record.job_id, {})
+            state = _normalized_state(row.get("state", record.state))
+            if state in TERMINAL_STATES and state != "UNKNOWN":
+                continue
+            workdir = record.hpc_workdir
+            if not workdir or not workdir.startswith("/"):
+                continue
+            normalized_workdir = posixpath.normpath(workdir)
+            overlaps = (
+                _remote_directory_contains(target, normalized_workdir)
+                or _remote_directory_contains(normalized_workdir, target)
+            )
+            if overlaps:
+                conflicts.append(
+                    "{0} ({1}): {2}".format(
+                        record.job_id, state, normalized_workdir
+                    )
+                )
+        return conflicts
+
+    def _confirm_directory_cleanup(self, remote_directory, snapshot):
+        size = _format_byte_size(snapshot.total_bytes)
+        message = (
+            "This will permanently delete all files and subfolders under:\n\n"
+            "{0}\n\n"
+            "Files to remove: {1}\n"
+            "Data size: {2}\n\n"
+            "The selected directory itself will also be deleted. "
+            "This cannot be undone."
+            .format(remote_directory, snapshot.file_count, size)
+        )
+        if not messagebox.askyesno(
+            "Confirm HPC directory cleanup", message, parent=self.root
+        ):
+            self.status_var.set("HPC directory cleanup cancelled.")
+            return
+
+        def operation():
+            return clean_remote_directory(
+                self.connection, remote_directory, snapshot
+            )
+
+        def on_success(result):
+            self.status_var.set(
+                "Cleaned HPC directory {0}.".format(remote_directory)
+            )
+            messagebox.showinfo(
+                "HPC directory cleaned",
+                "Removed {0} file(s), totaling {1}.\n\n"
+                "Deleted directory:\n{2}".format(
+                    result.file_count,
+                    _format_byte_size(result.total_bytes),
+                    remote_directory,
+                ),
+                parent=self.root,
+            )
+
+        self._start_worker(
+            "Cleaning HPC directory...",
+            operation,
+            on_success=on_success,
+        )
 
     def _populate_monitor(self):
         if not hasattr(self, "tree"):
@@ -847,6 +974,23 @@ class MonitorWindowMixin:
                 .format(exc),
                 parent=self.root,
             )
+
+
+def _format_byte_size(value):
+    mebibytes = value / (1024.0 * 1024.0)
+    if mebibytes >= 1024:
+        return "{0:.2f} GiB ({1:,} bytes)".format(
+            mebibytes / 1024.0, value
+        )
+    return "{0:.2f} MiB ({1:,} bytes)".format(mebibytes, value)
+
+
+def _remote_directory_contains(parent, child):
+    return (
+        parent == child
+        or parent == "/"
+        or child.startswith(parent.rstrip("/") + "/")
+    )
 
 
 def _normalized_state(value):

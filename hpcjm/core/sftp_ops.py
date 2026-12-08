@@ -6,6 +6,7 @@ import posixpath
 import stat
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Tuple
 
@@ -16,6 +17,15 @@ from hpcjm.core.ssh_client import HostKeyVerificationError
 
 ProgressCallback = Optional[Callable[[int, int], None]]
 MAX_PARALLEL_TRANSFERS = 4
+
+
+@dataclass(frozen=True)
+class RemoteDirectorySnapshot:
+    """Inventory of a remote directory's descendants, excluding its root."""
+
+    entries: Tuple[Tuple[str, str, int, int], ...]
+    file_count: int
+    total_bytes: int
 
 
 def list_directory(connection, remote_path: str) -> List[paramiko.SFTPAttributes]:
@@ -60,6 +70,108 @@ def validate_remote_input_files(
                 raise ValueError(
                     "HPC input is not a regular file: {0}".format(remote_path)
                 )
+
+
+def inspect_remote_directory(
+    connection, remote_path: str
+) -> RemoteDirectorySnapshot:
+    """Count regular files and bytes below a directory without following links."""
+    root = _require_cleanable_remote_directory(remote_path)
+    with connection.open_sftp() as sftp:
+        root_attributes = sftp.lstat(root)
+        if not stat.S_ISDIR(root_attributes.st_mode):
+            raise NotADirectoryError(root)
+        entries = []
+
+        def visit(directory, relative_directory):
+            for entry in sftp.listdir_attr(directory):
+                name = entry.filename
+                if (
+                    not name
+                    or name in (".", "..")
+                    or "/" in name
+                    or "\x00" in name
+                ):
+                    raise ValueError(
+                        "HPC directory contains an invalid entry name."
+                    )
+                relative_path = posixpath.join(relative_directory, name)
+                remote_path = posixpath.join(directory, name)
+                mode = entry.st_mode
+                if stat.S_ISDIR(mode):
+                    kind = "directory"
+                elif stat.S_ISREG(mode):
+                    kind = "file"
+                elif stat.S_ISLNK(mode):
+                    kind = "symlink"
+                else:
+                    raise ValueError(
+                        "Cannot safely clean unsupported HPC entry: {0}"
+                        .format(remote_path)
+                    )
+                size = max(0, int(entry.st_size or 0)) if kind == "file" else 0
+                modified = int(entry.st_mtime or 0)
+                entries.append((relative_path, kind, size, modified))
+                if kind == "directory":
+                    visit(remote_path, relative_path)
+
+        visit(root, "")
+
+    entries.sort()
+    files = [entry for entry in entries if entry[1] == "file"]
+    return RemoteDirectorySnapshot(
+        entries=tuple(entries),
+        file_count=len(files),
+        total_bytes=sum(entry[2] for entry in files),
+    )
+
+
+def clean_remote_directory(
+    connection,
+    remote_path: str,
+    expected_snapshot: RemoteDirectorySnapshot,
+) -> RemoteDirectorySnapshot:
+    """Remove a directory and its contents after verifying its inventory."""
+    root = _require_cleanable_remote_directory(remote_path)
+    current_snapshot = inspect_remote_directory(connection, root)
+    if current_snapshot != expected_snapshot:
+        raise RuntimeError(
+            "The HPC directory contents changed after confirmation. "
+            "Nothing was deleted; refresh and review the new inventory."
+        )
+
+    directories = [
+        entry[0]
+        for entry in current_snapshot.entries
+        if entry[1] == "directory"
+    ]
+    leaves = [
+        entry[0]
+        for entry in current_snapshot.entries
+        if entry[1] != "directory"
+    ]
+    removed_leaves = 0
+    removed_directories = 0
+    try:
+        with connection.open_sftp() as sftp:
+            for relative_path in leaves:
+                sftp.remove(posixpath.join(root, relative_path))
+                removed_leaves += 1
+            for relative_path in sorted(
+                directories, key=lambda value: value.count("/"), reverse=True
+            ):
+                sftp.rmdir(posixpath.join(root, relative_path))
+                removed_directories += 1
+            sftp.rmdir(root)
+    except Exception as exc:
+        raise RuntimeError(
+            "HPC cleanup stopped after removing {0} file/link(s) and {1} "
+            "subdirectory(ies); the selected directory may still exist: {2}"
+            .format(
+                removed_leaves, removed_directories, exc
+            )
+        ) from exc
+    return current_snapshot
 
 
 def make_directory_tree(connection, remote_path: str) -> None:
@@ -277,4 +389,14 @@ def _require_absolute_remote_path(remote_path: str) -> str:
     normalized = posixpath.normpath(remote_path)
     if any(part == ".." for part in remote_path.split("/")):
         raise ValueError("Remote paths cannot contain parent-directory segments.")
+    return normalized
+
+
+def _require_cleanable_remote_directory(remote_path: str) -> str:
+    normalized = _require_absolute_remote_path(remote_path)
+    if normalized != remote_path or normalized == "/":
+        raise ValueError(
+            "HPC cleanup requires a normalized absolute directory path "
+            "other than the filesystem root."
+        )
     return normalized

@@ -1,6 +1,7 @@
 """Tests for SFTP path validation."""
 
 import io
+import posixpath
 import unittest
 import stat
 import threading
@@ -12,8 +13,10 @@ import paramiko
 
 from hpcjm.core.sftp_ops import (
     _require_absolute_remote_path,
+    clean_remote_directory,
     create_directory,
     get_remote_home_directory,
+    inspect_remote_directory,
     read_remote_file_chunk,
     remote_child_path,
     upload_files,
@@ -22,6 +25,94 @@ from hpcjm.core.sftp_ops import (
 
 
 class SFTPOperationTests(unittest.TestCase):
+    class MemorySFTP:
+        def __init__(self):
+            self.directories = {
+                "/work": {
+                    "job": (stat.S_IFDIR | 0o755, 0),
+                },
+                "/work/job": {
+                    "nested": (stat.S_IFDIR | 0o755, 0),
+                    "empty": (stat.S_IFDIR | 0o755, 0),
+                    "top.dat": (stat.S_IFREG | 0o644, 7),
+                },
+                "/work/job/nested": {
+                    "case.inp": (stat.S_IFREG | 0o644, 5),
+                    "link": (stat.S_IFLNK | 0o777, 0),
+                },
+                "/work/job/empty": {},
+            }
+        def lstat(self, path):
+            if path not in self.directories:
+                raise FileNotFoundError(path)
+            attributes = paramiko.SFTPAttributes()
+            attributes.st_mode = stat.S_IFDIR | 0o755
+            return attributes
+
+        def listdir_attr(self, path):
+            entries = []
+            for name, (mode, size) in self.directories[path].items():
+                attributes = paramiko.SFTPAttributes()
+                attributes.filename = name
+                attributes.st_mode = mode
+                attributes.st_size = size
+                attributes.st_mtime = 100
+                entries.append(attributes)
+            return entries
+
+        def remove(self, path):
+            parent, name = posixpath.split(path)
+            del self.directories[parent][name]
+
+        def rmdir(self, path):
+            if self.directories[path]:
+                raise OSError("directory is not empty")
+            del self.directories[path]
+            parent, name = posixpath.split(path)
+            del self.directories[parent][name]
+
+    class MemoryConnection:
+        def __init__(self):
+            self.sftp = SFTPOperationTests.MemorySFTP()
+
+        @contextmanager
+        def open_sftp(self):
+            yield self.sftp
+
+    def test_inspects_and_cleans_contents_recursively_but_keeps_root(self):
+        connection = self.MemoryConnection()
+
+        snapshot = inspect_remote_directory(connection, "/work/job")
+
+        self.assertEqual(snapshot.file_count, 2)
+        self.assertEqual(snapshot.total_bytes, 12)
+        cleaned = clean_remote_directory(connection, "/work/job", snapshot)
+
+        self.assertEqual(cleaned, snapshot)
+        self.assertNotIn("/work/job", connection.sftp.directories)
+        self.assertNotIn("/work/job/nested", connection.sftp.directories)
+        self.assertNotIn("/work/job/empty", connection.sftp.directories)
+
+    def test_cleanup_refuses_to_delete_when_inventory_changes(self):
+        connection = self.MemoryConnection()
+        snapshot = inspect_remote_directory(connection, "/work/job")
+        connection.sftp.directories["/work/job"]["top.dat"] = (
+            stat.S_IFREG | 0o644,
+            8,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "changed after confirmation"):
+            clean_remote_directory(connection, "/work/job", snapshot)
+
+        self.assertIn("top.dat", connection.sftp.directories["/work/job"])
+
+    def test_cleanup_refuses_filesystem_root_and_non_normalized_paths(self):
+        connection = self.MemoryConnection()
+        for path in ("/", "/work//job"):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    inspect_remote_directory(connection, path)
+
     def test_rejects_relative_and_parent_traversal_paths(self):
         for path in ("relative/path", "/work/../outside", "/work/\x00file"):
             with self.subTest(path=path):

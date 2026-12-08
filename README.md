@@ -91,6 +91,14 @@ prefilled Submit form with a new job name. Local-input jobs use a blank HPC
 directory, so the next submission uses a separate work directory; HPC-input
 jobs retain their selected HPC work directory and existing input paths.
 
+To clear space, choose **HPC cleanup** beside **Refresh** and select a folder
+in the HPC directory browser. The app scans the selected directory and prompts
+with the regular-file count and total file size before deleting files and
+nested folders, then deletes the selected directory itself. Cleanup is blocked
+if the selected path overlaps a recorded active or unknown-state job directory;
+if the directory contents change after the confirmation scan, cleanup stops
+and asks you to review a fresh inventory.
+
 Desktop notifications are enabled by default and appear when Monitor detects a
 state change for a locally recorded job. Change `defaults.notifications` in
 `config.yaml` to `false` to disable them. Detection follows the Monitor polling
@@ -118,6 +126,8 @@ logs, and temporary downloads under `%APPDATA%\HPCJobManager\`.
 - Retrieve completed-job work directories recursively with solver patterns,
   overwrite options, progress, cancellation, and retry of failed files;
   download up to four files concurrently.
+- Clean a selected HPC directory after showing its file count and total size
+  for confirmation; nested contents and the selected directory are removed.
 - Download and open a job's Slurm output file.
 - Follow live Slurm output in the GUI using bounded SFTP reads.
 - Watch a solver monitor file in the GUI, refreshing it every five seconds.
@@ -133,4 +143,4 @@ logs, and temporary downloads under `%APPDATA%\HPCJobManager\`.
 
 The application currently targets Windows, Slurm, and one configured HPC
 cluster. Job arrays, job dependencies, quota display, automatic HPC directory
-cleanup, and Linux/macOS support are outside the current scope.
+cleanup on job completion, and Linux/macOS support are outside the current scope.
