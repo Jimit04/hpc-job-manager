@@ -51,6 +51,7 @@ class SubmitFormTests(unittest.TestCase):
         form.nodes_var = Value("1")
         form.tasks_var = Value("8")
         form.threads_var = Value("2")
+        form.additional_solver_arguments_var = Value("")
         form.command_text = CommandText()
         form.main_file_var = Value("")
         form.input_source_var = Value("local")
@@ -108,6 +109,21 @@ class SubmitFormTests(unittest.TestCase):
             self.assertEqual(
                 form._collect_spec().custom_command,
                 "module load solver\nrun model.inp",
+            )
+
+    def test_additional_solver_arguments_are_collected_for_configured_solver(self):
+        with tempfile.TemporaryDirectory() as directory:
+            form = self._form(Path(directory))
+            form.additional_solver_arguments_var = Value("-core in -screen")
+
+            self.assertEqual(
+                form._collect_spec().additional_solver_arguments,
+                "-core in -screen",
+            )
+
+            form.solver_var = Value("command")
+            self.assertEqual(
+                form._collect_spec().additional_solver_arguments, ""
             )
 
     def test_hpc_picker_done_adds_highlighted_file(self):

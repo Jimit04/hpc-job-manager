@@ -22,6 +22,7 @@ class JobSpec:
     input_files: List[InputPath] = field(default_factory=list)
     main_input_file: Optional[InputPath] = None
     custom_command: str = ""
+    additional_solver_arguments: str = ""
     auto_retrieve: bool = False
     input_source: str = "local"
 
@@ -52,6 +53,7 @@ class JobRecord:
     main_input_file: str = ""
     input_source: str = "local"
     monitor_file: str = ""
+    additional_solver_arguments: str = ""
     slurm_out: str = ""
     slurm_err: str = ""
     auto_retrieve: bool = False

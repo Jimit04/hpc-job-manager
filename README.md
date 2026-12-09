@@ -75,7 +75,10 @@ HPC inputs requires selecting those inputs again.
 Custom solver commands accept multiple lines. Review the job summary, test the
 connection or preview the generated Slurm script if needed, then select
 **Submit** and confirm. Local input uploads run concurrently, up to four files
-at a time.
+at a time. For configured solvers, the optional **Additional solver
+arguments** field appends extra options to the generated solver invocation.
+The **Direct command** solver continues to use its multiline **Custom command**
+field.
 
 ### Monitor and retrieve jobs
 
@@ -114,6 +117,7 @@ logs, and temporary downloads under `%APPDATA%\HPCJobManager\`.
 - Choose multiple local input files to upload or existing files under an HPC
   work directory to use in place; choose one as the main input file.
 - Enter multiline custom solver commands.
+- Append optional extra arguments to configured solver commands.
 - Browse and create HPC work directories through SFTP; create a job-named
   work directory automatically when none is specified.
 - Upload job inputs concurrently (up to four files).

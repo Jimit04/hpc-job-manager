@@ -222,6 +222,7 @@ def submit_job(
             ),
             input_source=spec.input_source,
             monitor_file=monitor_file,
+            additional_solver_arguments=spec.additional_solver_arguments,
             slurm_out="slurm-{0}.out".format(job_id),
             slurm_err="slurm-{0}.err".format(job_id),
             auto_retrieve=spec.auto_retrieve,

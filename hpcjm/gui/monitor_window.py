@@ -550,6 +550,9 @@ class MonitorWindowMixin:
         self.nodes_var.set(str(record.nodes))
         self.tasks_var.set(str(record.tasks_per_node))
         self.threads_var.set(str(record.threads))
+        self.additional_solver_arguments_var.set(
+            record.additional_solver_arguments
+        )
         self.command_text.delete("1.0", tk.END)
         if record.solver == "command":
             self.command_text.insert("1.0", record.command)

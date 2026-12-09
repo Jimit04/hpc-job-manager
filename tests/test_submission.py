@@ -90,6 +90,7 @@ class SubmissionTests(unittest.TestCase):
         self.temporary_directory.cleanup()
 
     def test_submit_uploads_files_and_saves_job_record(self):
+        self.spec.additional_solver_arguments = "--fast-mode"
         connection = FakeConnection((0, "45678\n", ""))
         with patch("hpcjm.core.submission.make_directory_tree") as make_dirs, \
                 patch("hpcjm.core.submission.upload_files") as upload, \
@@ -114,7 +115,8 @@ class SubmissionTests(unittest.TestCase):
             "/home/user/case/case.sbatch",
         )
         self.assertEqual(record.job_id, "45678")
-        self.assertEqual(record.command, "python case.py")
+        self.assertEqual(record.command, "python case.py --fast-mode")
+        self.assertEqual(record.additional_solver_arguments, "--fast-mode")
         self.assertEqual(
             record.input_files,
             ["case.py", "material.inc"],
@@ -123,6 +125,10 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(record.monitor_file, "case.monitor")
         self.assertEqual(
             self.store.load("45678").monitor_file, "case.monitor"
+        )
+        self.assertEqual(
+            self.store.load("45678").additional_solver_arguments,
+            "--fast-mode",
         )
         self.assertTrue((self.root / "scripts" / "45678.sbatch").exists())
 

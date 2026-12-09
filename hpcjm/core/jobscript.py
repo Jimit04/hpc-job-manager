@@ -105,6 +105,9 @@ def build_command(
         raise ValueError("Invalid solver command_template: {0}".format(exc))
     if not command.strip():
         raise ValueError("Rendered job command is empty.")
+    additional_arguments = spec.additional_solver_arguments.strip()
+    if additional_arguments:
+        command = "{0} {1}".format(command.rstrip(), additional_arguments)
     return command
 
 

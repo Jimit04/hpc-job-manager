@@ -219,6 +219,26 @@ class SubmitFormMixin:
             foreground="#555555",
         ).grid(row=1, column=1, sticky="w", pady=(2, 0))
 
+        self.additional_solver_arguments_var = tk.StringVar()
+        self.additional_solver_arguments_frame = ttk.Frame(resources)
+        self.additional_solver_arguments_frame.grid(
+            row=3, column=0, columnspan=4, sticky="ew", pady=(6, 2)
+        )
+        self.additional_solver_arguments_frame.columnconfigure(1, weight=1)
+        ttk.Label(
+            self.additional_solver_arguments_frame,
+            text="Additional solver arguments",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 6))
+        ttk.Entry(
+            self.additional_solver_arguments_frame,
+            textvariable=self.additional_solver_arguments_var,
+        ).grid(row=0, column=1, sticky="ew")
+        ttk.Label(
+            self.additional_solver_arguments_frame,
+            text="Optional arguments appended to the configured solver command.",
+            foreground="#555555",
+        ).grid(row=1, column=1, sticky="w", pady=(2, 0))
+
         summary = ttk.Frame(self.content)
         summary.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         ttk.Label(
@@ -428,8 +448,10 @@ class SubmitFormMixin:
         ):
             if self.solver_var.get() == "command":
                 self.custom_command_frame.grid()
+                self.additional_solver_arguments_frame.grid_remove()
             else:
                 self.custom_command_frame.grid_remove()
+                self.additional_solver_arguments_frame.grid()
         self._update_summary()
         self._update_submit_review()
 
@@ -551,6 +573,11 @@ class SubmitFormMixin:
             input_files=input_files,
             main_input_file=main_input_file,
             custom_command=self.command_text.get("1.0", "end-1c").strip(),
+            additional_solver_arguments=(
+                self.additional_solver_arguments_var.get().strip()
+                if self.solver_var.get() != "command"
+                else ""
+            ),
             input_source=source,
         )
 

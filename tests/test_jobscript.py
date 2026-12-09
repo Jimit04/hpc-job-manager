@@ -105,6 +105,28 @@ class JobScriptTests(unittest.TestCase):
 
         self.assertIn("python nested/case.py", script)
 
+    def test_additional_solver_arguments_append_to_configured_command(self):
+        spec = JobSpec(
+            job_name="model",
+            solver="optistruct",
+            solver_version="2025",
+            partition="partition",
+            nodes=1,
+            tasks_per_node=1,
+            threads=1,
+            local_workdir=Path("."),
+            hpc_workdir="/home/user/model",
+            additional_solver_arguments="-core in -screen",
+        )
+
+        script = render_job_script(
+            spec,
+            {"command_template": "{executable} -i"},
+            {"executable": "solver", "env_setup": []},
+        )
+
+        self.assertIn("solver -i -core in -screen", script)
+
 
 if __name__ == "__main__":
     unittest.main()
