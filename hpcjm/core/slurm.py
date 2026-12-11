@@ -52,7 +52,7 @@ class SlurmClient:
         return match.group(1)
 
     def list_jobs(self) -> List[Dict[str, str]]:
-        command = 'squeue --me -h -o "%i|%j|%T|%P|%D|%M|%V|%Z"'
+        command = 'squeue --me -h -o "%i|%j|%T|%P|%D|%M|%V|%Z|%C"'
         status, stdout, stderr = self._run(command)
         if status != 0:
             raise SlurmError("squeue failed.", stdout, stderr)
@@ -65,9 +65,10 @@ class SlurmClient:
         for job_id in ids:
             if not JOB_ID_PATTERN.match(job_id):
                 raise ValueError("Invalid Slurm job ID: {0}".format(job_id))
-        command = "sacct -n -P -j {0} -o JobID,State,ExitCode,Elapsed,End".format(
-            ",".join(ids)
-        )
+        command = (
+            "sacct -n -P -j {0} "
+            "-o JobID,State,ExitCode,Elapsed,End,AllocCPUS"
+        ).format(",".join(ids))
         status, stdout, stderr = self._run(command)
         if status != 0:
             raise SlurmError("sacct failed.", stdout, stderr)
@@ -110,10 +111,10 @@ def parse_squeue(output: str) -> List[Dict[str, str]]:
     for line in output.splitlines():
         if not line.strip():
             continue
-        fields = line.rstrip("\r\n").split("|", 7)
-        if len(fields) != 8:
-            raise ValueError("Malformed squeue line: expected 8 fields.")
-        job_id, name, state, partition, nodes, elapsed, submitted, workdir = fields
+        fields = line.rstrip("\r\n").split("|", 8)
+        if len(fields) != 9:
+            raise ValueError("Malformed squeue line: expected 9 fields.")
+        job_id, name, state, partition, nodes, elapsed, submitted, workdir, cpus = fields
         jobs.append({
             "job_id": job_id,
             "job_name": name,
@@ -123,6 +124,7 @@ def parse_squeue(output: str) -> List[Dict[str, str]]:
             "elapsed": elapsed,
             "submitted_at": submitted,
             "hpc_workdir": workdir,
+            "cpus": _normalize_cpu_count(cpus),
         })
     return jobs
 
@@ -136,9 +138,9 @@ def parse_sacct(
         if not line.strip():
             continue
         fields = line.rstrip("\r\n").split("|")
-        if len(fields) < 5:
-            raise ValueError("Malformed sacct line: expected at least 5 fields.")
-        job_id, state, exit_code, elapsed, end_time = fields[:5]
+        if len(fields) < 6:
+            raise ValueError("Malformed sacct line: expected at least 6 fields.")
+        job_id, state, exit_code, elapsed, end_time, cpus = fields[:6]
         if job_id not in requested:
             continue
         if not state:
@@ -148,5 +150,13 @@ def parse_sacct(
             "exit_code": exit_code,
             "elapsed": elapsed,
             "end_time": end_time,
+            "cpus": _normalize_cpu_count(cpus),
         }
     return results
+
+
+def _normalize_cpu_count(value: str) -> str:
+    stripped = str(value or "").strip()
+    if stripped.isdigit():
+        return str(int(stripped))
+    return ""

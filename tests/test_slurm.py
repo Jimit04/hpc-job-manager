@@ -19,22 +19,24 @@ class SlurmTests(unittest.TestCase):
     def test_parse_squeue_preserves_empty_and_pipe_bounded_fields(self):
         rows = parse_squeue(
             "125|mesh_job|RUNNING|FEA_Norton|2|00:12:30|2026-11-20T01:00:00|"
-            "/home/jimit/jobs/mesh\n"
+            "/home/jimit/jobs/mesh|64\n"
         )
 
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["job_id"], "125")
         self.assertEqual(rows[0]["hpc_workdir"], "/home/jimit/jobs/mesh")
+        self.assertEqual(rows[0]["cpus"], "64")
 
     def test_parse_sacct_ignores_step_rows(self):
         records = parse_sacct(
-            "125.batch|COMPLETED|0:0|00:05:00|2026-11-20T01:05:00\n"
-            "125|CANCELLED+|1:0|00:02:00|2026-11-20T01:02:00\n",
+            "125.batch|COMPLETED|0:0|00:05:00|2026-11-20T01:05:00|64\n"
+            "125|CANCELLED+|1:0|00:02:00|2026-11-20T01:02:00|32\n",
             ["125"],
         )
 
         self.assertEqual(records["125"]["state"], "CANCELLED")
         self.assertEqual(records["125"]["exit_code"], "1:0")
+        self.assertEqual(records["125"]["cpus"], "32")
 
     def test_submit_quotes_workdir_and_extracts_job_id(self):
         connection = FakeConnection((0, "98765;cluster-a\n", ""))

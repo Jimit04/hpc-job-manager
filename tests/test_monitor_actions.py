@@ -4,7 +4,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from hpcjm.core.models import JobRecord
-from hpcjm.gui.monitor_window import MonitorWindowMixin
+from hpcjm.gui.monitor_window import (
+    MonitorWindowMixin,
+    _cpu_count,
+)
 
 
 def make_record(state="PENDING", monitor_file=""):
@@ -154,6 +157,18 @@ class MonitorActionsTests(unittest.TestCase):
             self.app._active_directory_conflicts("/home/user/other"),
             [],
         )
+
+    def test_cpu_count_prefers_slurm_value_then_submission_fallback(self):
+        self.assertEqual(_cpu_count({"cpus": "64"}), "64")
+        self.assertEqual(
+            _cpu_count({
+                "nodes": "2",
+                "tasks_per_node": "4",
+                "threads": "8",
+            }),
+            "64",
+        )
+        self.assertEqual(_cpu_count({}), "")
 
 
 if __name__ == "__main__":

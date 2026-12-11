@@ -97,7 +97,7 @@ class MonitorWindowMixin:
         )
         columns = (
             "job_id", "job_name", "state", "solver", "partition",
-            "nodes", "elapsed", "submitted", "hpc_workdir", "retrieved",
+            "nodes", "cpus", "elapsed", "submitted", "hpc_workdir", "retrieved",
             "actions",
         )
         self.tree = ttk.Treeview(
@@ -110,6 +110,7 @@ class MonitorWindowMixin:
             "solver": "Solver",
             "partition": "Partition",
             "nodes": "Nodes",
+            "cpus": "CPUs",
             "elapsed": "Elapsed",
             "submitted": "Submitted",
             "hpc_workdir": "HPC directory",
@@ -118,7 +119,7 @@ class MonitorWindowMixin:
         }
         widths = {
             "job_id": 80, "job_name": 120, "state": 110, "solver": 100,
-            "partition": 110, "nodes": 55, "elapsed": 90, "submitted": 140,
+            "partition": 110, "nodes": 55, "cpus": 70, "elapsed": 90, "submitted": 140,
             "hpc_workdir": 240, "retrieved": 70, "actions": 90,
         }
         for column in columns:
@@ -311,6 +312,7 @@ class MonitorWindowMixin:
                     row.get("solver", "-"),
                     row.get("partition", ""),
                     row.get("nodes", ""),
+                    _cpu_count(row),
                     row.get("elapsed") or "",
                     row.get("submitted_at", ""),
                     row.get("hpc_workdir", ""),
@@ -994,6 +996,21 @@ def _remote_directory_contains(parent, child):
         or parent == "/"
         or child.startswith(parent.rstrip("/") + "/")
     )
+
+
+def _cpu_count(row):
+    cpus = str(row.get("cpus") or "").strip()
+    if cpus:
+        return cpus
+    try:
+        nodes = int(row.get("nodes") or 0)
+        tasks = int(row.get("tasks_per_node") or 0)
+        threads = int(row.get("threads") or 0)
+        if nodes > 0 and tasks > 0 and threads > 0:
+            return str(nodes * tasks * threads)
+    except (TypeError, ValueError):
+        pass
+    return ""
 
 
 def _normalized_state(value):

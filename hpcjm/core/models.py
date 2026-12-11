@@ -54,6 +54,7 @@ class JobRecord:
     input_source: str = "local"
     monitor_file: str = ""
     additional_solver_arguments: str = ""
+    cpus: str = ""
     slurm_out: str = ""
     slurm_err: str = ""
     auto_retrieve: bool = False
