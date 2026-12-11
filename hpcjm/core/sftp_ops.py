@@ -76,47 +76,71 @@ def inspect_remote_directory(
     connection, remote_path: str
 ) -> RemoteDirectorySnapshot:
     """Count regular files and bytes below a directory without following links."""
-    root = _require_cleanable_remote_directory(remote_path)
+    return inspect_remote_directories(connection, [remote_path])[0]
+
+
+def inspect_remote_directories(
+    connection, remote_paths: Iterable[str]
+) -> List[RemoteDirectorySnapshot]:
+    """Inventory multiple directories over one SFTP channel."""
+    roots = [
+        _require_cleanable_remote_directory(path) for path in remote_paths
+    ]
+    if not roots:
+        return []
+    if len(set(roots)) != len(roots):
+        raise ValueError("A directory was selected more than once.")
+    for index, root in enumerate(roots):
+        if any(
+            _remote_paths_overlap(root, other)
+            for other in roots[index + 1:]
+        ):
+            raise ValueError(
+                "Selected HPC directories cannot contain one another."
+            )
     with connection.open_sftp() as sftp:
-        root_attributes = sftp.lstat(root)
-        if not stat.S_ISDIR(root_attributes.st_mode):
-            raise NotADirectoryError(root)
-        entries = []
+        return [
+            _inspect_remote_directory_sftp(sftp, root) for root in roots
+        ]
 
-        def visit(directory, relative_directory):
-            for entry in sftp.listdir_attr(directory):
-                name = entry.filename
-                if (
-                    not name
-                    or name in (".", "..")
-                    or "/" in name
-                    or "\x00" in name
-                ):
-                    raise ValueError(
-                        "HPC directory contains an invalid entry name."
-                    )
-                relative_path = posixpath.join(relative_directory, name)
-                remote_path = posixpath.join(directory, name)
-                mode = entry.st_mode
-                if stat.S_ISDIR(mode):
-                    kind = "directory"
-                elif stat.S_ISREG(mode):
-                    kind = "file"
-                elif stat.S_ISLNK(mode):
-                    kind = "symlink"
-                else:
-                    raise ValueError(
-                        "Cannot safely clean unsupported HPC entry: {0}"
-                        .format(remote_path)
-                    )
-                size = max(0, int(entry.st_size or 0)) if kind == "file" else 0
-                modified = int(entry.st_mtime or 0)
-                entries.append((relative_path, kind, size, modified))
-                if kind == "directory":
-                    visit(remote_path, relative_path)
 
-        visit(root, "")
+def _inspect_remote_directory_sftp(sftp, root):
+    root_attributes = sftp.lstat(root)
+    if not stat.S_ISDIR(root_attributes.st_mode):
+        raise NotADirectoryError(root)
+    entries = []
 
+    def visit(directory, relative_directory):
+        for entry in sftp.listdir_attr(directory):
+            name = entry.filename
+            if (
+                not name
+                or name in (".", "..")
+                or "/" in name
+                or "\x00" in name
+            ):
+                raise ValueError("HPC directory contains an invalid entry name.")
+            relative_path = posixpath.join(relative_directory, name)
+            remote_path = posixpath.join(directory, name)
+            mode = entry.st_mode
+            if stat.S_ISDIR(mode):
+                kind = "directory"
+            elif stat.S_ISREG(mode):
+                kind = "file"
+            elif stat.S_ISLNK(mode):
+                kind = "symlink"
+            else:
+                raise ValueError(
+                    "Cannot safely clean unsupported HPC entry: {0}"
+                    .format(remote_path)
+                )
+            size = max(0, int(entry.st_size or 0)) if kind == "file" else 0
+            modified = int(entry.st_mtime or 0)
+            entries.append((relative_path, kind, size, modified))
+            if kind == "directory":
+                visit(remote_path, relative_path)
+
+    visit(root, "")
     entries.sort()
     files = [entry for entry in entries if entry[1] == "file"]
     return RemoteDirectorySnapshot(
@@ -132,14 +156,58 @@ def clean_remote_directory(
     expected_snapshot: RemoteDirectorySnapshot,
 ) -> RemoteDirectorySnapshot:
     """Remove a directory and its contents after verifying its inventory."""
-    root = _require_cleanable_remote_directory(remote_path)
-    current_snapshot = inspect_remote_directory(connection, root)
-    if current_snapshot != expected_snapshot:
-        raise RuntimeError(
-            "The HPC directory contents changed after confirmation. "
-            "Nothing was deleted; refresh and review the new inventory."
-        )
+    return clean_remote_directories(
+        connection, [(remote_path, expected_snapshot)]
+    )[0]
 
+
+def clean_remote_directories(
+    connection,
+    directories: Iterable[Tuple[str, RemoteDirectorySnapshot]],
+) -> List[RemoteDirectorySnapshot]:
+    """Verify every selected directory, then remove each directory and contents."""
+    requested = [
+        (_require_cleanable_remote_directory(path), snapshot)
+        for path, snapshot in directories
+    ]
+    if not requested:
+        raise ValueError("Select at least one HPC directory to clean.")
+    roots = [root for root, _snapshot in requested]
+    if len(set(roots)) != len(roots):
+        raise ValueError("A directory was selected more than once.")
+    for index, root in enumerate(roots):
+        if any(
+            _remote_paths_overlap(root, other)
+            for other in roots[index + 1:]
+        ):
+            raise ValueError(
+                "Selected HPC directories cannot contain one another."
+            )
+
+    current_snapshots = inspect_remote_directories(
+        connection, roots
+    )
+    current = list(zip(roots, current_snapshots))
+    for (root, snapshot), (_current_root, current_snapshot) in zip(
+        requested, current
+    ):
+        if current_snapshot != snapshot:
+            raise RuntimeError(
+                "The HPC directory contents changed after confirmation at "
+                "{0}. Nothing was deleted; refresh and review the inventory."
+                .format(root)
+            )
+
+    for root, snapshot in current:
+        _remove_directory_contents(connection, root, snapshot)
+    return [snapshot for _root, snapshot in current]
+
+
+def _remove_directory_contents(
+    connection,
+    root: str,
+    current_snapshot: RemoteDirectorySnapshot,
+) -> None:
     directories = [
         entry[0]
         for entry in current_snapshot.entries
@@ -165,13 +233,18 @@ def clean_remote_directory(
             sftp.rmdir(root)
     except Exception as exc:
         raise RuntimeError(
-            "HPC cleanup stopped after removing {0} file/link(s) and {1} "
-            "subdirectory(ies); the selected directory may still exist: {2}"
-            .format(
-                removed_leaves, removed_directories, exc
-            )
+            "HPC cleanup stopped at {0} after removing {1} file/link(s) and "
+            "{2} subdirectory(ies); the selected directory may still exist: "
+            "{3}".format(root, removed_leaves, removed_directories, exc)
         ) from exc
-    return current_snapshot
+
+
+def _remote_paths_overlap(first: str, second: str) -> bool:
+    return (
+        first == second
+        or first.startswith(second.rstrip("/") + "/")
+        or second.startswith(first.rstrip("/") + "/")
+    )
 
 
 def make_directory_tree(connection, remote_path: str) -> None:

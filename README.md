@@ -95,13 +95,15 @@ prefilled Submit form with a new job name. Local-input jobs use a blank HPC
 directory, so the next submission uses a separate work directory; HPC-input
 jobs retain their selected HPC work directory and existing input paths.
 
-To clear space, choose **HPC cleanup** beside **Refresh** and select a folder
-in the HPC directory browser. The app scans the selected directory and prompts
-with the regular-file count and total file size before deleting files and
-nested folders, then deletes the selected directory itself. Cleanup is blocked
-if the selected path overlaps a recorded active or unknown-state job directory;
-if the directory contents change after the confirmation scan, cleanup stops
-and asks you to review a fresh inventory.
+To clear space, choose **HPC cleanup** beside **Refresh**, check one or more
+folders in the HPC directory browser, and choose **Select checked folders**.
+Each folder row shows its recursive regular-file count and total size; you can
+navigate into subfolders and keep selections from different locations.
+The app shows the combined regular-file count and total size before deleting
+the selected directories and their contents. Cleanup is blocked if any selected
+path overlaps a recorded active or unknown-state job directory; if a selected
+directory changes after confirmation, cleanup stops and asks you to review the
+inventory again.
 
 Desktop notifications are enabled by default and appear when Monitor detects a
 state change for a locally recorded job. Change `defaults.notifications` in

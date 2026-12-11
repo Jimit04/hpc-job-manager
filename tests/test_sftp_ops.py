@@ -14,9 +14,11 @@ import paramiko
 from hpcjm.core.sftp_ops import (
     _require_absolute_remote_path,
     clean_remote_directory,
+    clean_remote_directories,
     create_directory,
     get_remote_home_directory,
     inspect_remote_directory,
+    inspect_remote_directories,
     read_remote_file_chunk,
     remote_child_path,
     upload_files,
@@ -30,6 +32,7 @@ class SFTPOperationTests(unittest.TestCase):
             self.directories = {
                 "/work": {
                     "job": (stat.S_IFDIR | 0o755, 0),
+                    "other": (stat.S_IFDIR | 0o755, 0),
                 },
                 "/work/job": {
                     "nested": (stat.S_IFDIR | 0o755, 0),
@@ -41,6 +44,9 @@ class SFTPOperationTests(unittest.TestCase):
                     "link": (stat.S_IFLNK | 0o777, 0),
                 },
                 "/work/job/empty": {},
+                "/work/other": {
+                    "another.dat": (stat.S_IFREG | 0o644, 3),
+                },
             }
         def lstat(self, path):
             if path not in self.directories:
@@ -74,12 +80,14 @@ class SFTPOperationTests(unittest.TestCase):
     class MemoryConnection:
         def __init__(self):
             self.sftp = SFTPOperationTests.MemorySFTP()
+            self.open_count = 0
 
         @contextmanager
         def open_sftp(self):
+            self.open_count += 1
             yield self.sftp
 
-    def test_inspects_and_cleans_contents_recursively_but_keeps_root(self):
+    def test_inspects_and_cleans_contents_recursively_including_root(self):
         connection = self.MemoryConnection()
 
         snapshot = inspect_remote_directory(connection, "/work/job")
@@ -92,6 +100,67 @@ class SFTPOperationTests(unittest.TestCase):
         self.assertNotIn("/work/job", connection.sftp.directories)
         self.assertNotIn("/work/job/nested", connection.sftp.directories)
         self.assertNotIn("/work/job/empty", connection.sftp.directories)
+
+    def test_cleans_multiple_non_overlapping_directories(self):
+        connection = self.MemoryConnection()
+        snapshots = [
+            (
+                path,
+                inspect_remote_directory(connection, path),
+            )
+            for path in ("/work/job", "/work/other")
+        ]
+
+        cleaned = clean_remote_directories(connection, snapshots)
+
+        self.assertEqual(len(cleaned), 2)
+        self.assertEqual([item.file_count for item in cleaned], [2, 1])
+        self.assertNotIn("/work/job", connection.sftp.directories)
+        self.assertNotIn("/work/other", connection.sftp.directories)
+
+    def test_inventories_multiple_directories_over_one_sftp_channel(self):
+        connection = self.MemoryConnection()
+
+        snapshots = inspect_remote_directories(
+            connection, ["/work/job", "/work/other"]
+        )
+
+        self.assertEqual([item.file_count for item in snapshots], [2, 1])
+        self.assertEqual([item.total_bytes for item in snapshots], [12, 3])
+        self.assertEqual(connection.open_count, 1)
+
+    def test_multi_cleanup_rejects_overlapping_directories(self):
+        connection = self.MemoryConnection()
+        snapshot = inspect_remote_directory(connection, "/work/job")
+
+        with self.assertRaisesRegex(ValueError, "cannot contain one another"):
+            clean_remote_directories(
+                connection,
+                [
+                    ("/work", snapshot),
+                    ("/work/job", snapshot),
+                ],
+            )
+
+    def test_multi_cleanup_checks_every_snapshot_before_deleting_anything(self):
+        connection = self.MemoryConnection()
+        snapshots = [
+            (
+                path,
+                inspect_remote_directory(connection, path),
+            )
+            for path in ("/work/job", "/work/other")
+        ]
+        connection.sftp.directories["/work/other"]["another.dat"] = (
+            stat.S_IFREG | 0o644,
+            4,
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "changed after confirmation"):
+            clean_remote_directories(connection, snapshots)
+
+        self.assertIn("/work/job", connection.sftp.directories)
+        self.assertIn("/work/other", connection.sftp.directories)
 
     def test_cleanup_refuses_to_delete_when_inventory_changes(self):
         connection = self.MemoryConnection()

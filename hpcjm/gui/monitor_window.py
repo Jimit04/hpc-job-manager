@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from hpcjm.core.retrieval import retrieve_workdir
 from hpcjm.core.sftp_ops import (
-    clean_remote_directory,
+    clean_remote_directories,
     download_file,
     inspect_remote_directory,
     remote_child_path,
@@ -185,36 +185,71 @@ class MonitorWindowMixin:
         RemoteDirectoryBrowser(
             self,
             initial_path,
-            on_select=self._inspect_directory_for_cleanup,
+            on_select=self._inspect_directories_for_cleanup,
+            multi_select=True,
         )
 
-    def _inspect_directory_for_cleanup(self, remote_directory):
+    def _inspect_directories_for_cleanup(self, remote_directories):
+        directories = sorted(set(remote_directories))
+        if not directories:
+            messagebox.showinfo(
+                "No folders selected",
+                "Check one or more folders before starting cleanup.",
+                parent=self.root,
+            )
+            return
         try:
-            conflicts = self._active_directory_conflicts(remote_directory)
+            for index, directory in enumerate(directories):
+                if (
+                    not directory.startswith("/")
+                    or posixpath.normpath(directory) != directory
+                    or directory == "/"
+                    or any(
+                        _remote_directory_contains(directory, other)
+                        for other in directories[index + 1:]
+                    )
+                ):
+                    raise ValueError(
+                        "Selected HPC directories must be normalized, "
+                        "non-overlapping absolute paths."
+                    )
+            conflicts = [
+                conflict
+                for directory in directories
+                for conflict in self._active_directory_conflicts(directory)
+            ]
         except (OSError, TypeError, ValueError) as exc:
             messagebox.showerror(
-                "Could not check active HPC jobs",
-                "The selected directory was not scanned because the local "
-                "job records could not be checked:\n\n{0}".format(exc),
+                "Could not check HPC directories",
+                "The directories were not scanned because their paths or "
+                "local job records could not be checked:\n\n{0}".format(exc),
                 parent=self.root,
             )
             return
         if conflicts:
             messagebox.showwarning(
                 "Directory contains an active job",
-                "Cleanup is blocked because this directory overlaps the "
-                "work directory of an active or unknown-state job:\n\n{0}"
-                .format("\n".join(conflicts)),
+                "Cleanup is blocked because a selected directory overlaps "
+                "the work directory of an active or unknown-state job:\n\n{0}"
+                .format("\n".join(sorted(set(conflicts)))),
                 parent=self.root,
             )
             return
+
+        def operation():
+            return [
+                (
+                    directory,
+                    inspect_remote_directory(self.connection, directory),
+                )
+                for directory in directories
+            ]
+
         self._start_worker(
-            "Scanning HPC directory...",
-            lambda: inspect_remote_directory(
-                self.connection, remote_directory
-            ),
+            "Scanning selected HPC directories...",
+            operation,
             on_success=lambda snapshot: self._confirm_directory_cleanup(
-                remote_directory, snapshot
+                snapshot
             ),
         )
 
@@ -242,16 +277,26 @@ class MonitorWindowMixin:
                 )
         return conflicts
 
-    def _confirm_directory_cleanup(self, remote_directory, snapshot):
-        size = _format_byte_size(snapshot.total_bytes)
+    def _confirm_directory_cleanup(self, directory_snapshots):
+        total_files = sum(
+            snapshot.file_count for _directory, snapshot in directory_snapshots
+        )
+        total_bytes = sum(
+            snapshot.total_bytes for _directory, snapshot in directory_snapshots
+        )
+        directory_list = "\n".join(
+            directory for directory, _snapshot in directory_snapshots
+        )
+        size = _format_byte_size(total_bytes)
         message = (
-            "This will permanently delete all files and subfolders under:\n\n"
-            "{0}\n\n"
-            "Files to remove: {1}\n"
-            "Data size: {2}\n\n"
-            "The selected directory itself will also be deleted. "
+            "This will permanently delete all files and subfolders in "
+            "{0} selected directory(ies):\n\n"
+            "{1}\n\n"
+            "Files to remove: {2}\n"
+            "Data size: {3}\n\n"
+            "Every selected directory will also be deleted. "
             "This cannot be undone."
-            .format(remote_directory, snapshot.file_count, size)
+            .format(len(directory_snapshots), directory_list, total_files, size)
         )
         if not messagebox.askyesno(
             "Confirm HPC directory cleanup", message, parent=self.root
@@ -260,27 +305,37 @@ class MonitorWindowMixin:
             return
 
         def operation():
-            return clean_remote_directory(
-                self.connection, remote_directory, snapshot
+            for directory, _snapshot in directory_snapshots:
+                conflicts = self._active_directory_conflicts(directory)
+                if conflicts:
+                    raise RuntimeError(
+                        "Cleanup was stopped because a selected directory "
+                        "now overlaps an active or unknown-state job: {0}"
+                        .format("; ".join(conflicts))
+                    )
+            return clean_remote_directories(
+                self.connection, directory_snapshots
             )
 
         def on_success(result):
             self.status_var.set(
-                "Cleaned HPC directory {0}.".format(remote_directory)
+                "Cleaned {0} HPC directory(ies).".format(len(result))
             )
+            removed_files = sum(snapshot.file_count for snapshot in result)
+            removed_bytes = sum(snapshot.total_bytes for snapshot in result)
             messagebox.showinfo(
                 "HPC directory cleaned",
-                "Removed {0} file(s), totaling {1}.\n\n"
-                "Deleted directory:\n{2}".format(
-                    result.file_count,
-                    _format_byte_size(result.total_bytes),
-                    remote_directory,
+                "Removed {0} file(s), totaling {1}, from {2} directory(ies)."
+                .format(
+                    removed_files,
+                    _format_byte_size(removed_bytes),
+                    len(result),
                 ),
                 parent=self.root,
             )
 
         self._start_worker(
-            "Cleaning HPC directory...",
+            "Cleaning selected HPC directories...",
             operation,
             on_success=on_success,
         )

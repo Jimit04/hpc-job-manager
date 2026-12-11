@@ -102,7 +102,7 @@ class MonitorActionsTests(unittest.TestCase):
 
         self.assertEqual(self.action_labels("67890"), [])
 
-    def test_cleanup_opens_directory_browser_without_job_selection(self):
+    def test_cleanup_opens_multi_select_directory_browser(self):
         self.app.busy = False
         self.app.root = object()
         self.app.config = {"defaults": {"hpc_workdir": "/home/user"}}
@@ -113,7 +113,8 @@ class MonitorActionsTests(unittest.TestCase):
         browser.assert_called_once_with(
             self.app,
             "/home/user",
-            on_select=self.app._inspect_directory_for_cleanup,
+            on_select=self.app._inspect_directories_for_cleanup,
+            multi_select=True,
         )
 
     def test_cleanup_refuses_directories_overlapping_active_or_unknown_jobs(self):
@@ -124,16 +125,29 @@ class MonitorActionsTests(unittest.TestCase):
         self.app._start_worker = Mock()
 
         with patch("hpcjm.gui.monitor_window.messagebox.showwarning") as warning:
-            self.app._inspect_directory_for_cleanup(record.hpc_workdir)
+            self.app._inspect_directories_for_cleanup([record.hpc_workdir])
 
         warning.assert_called_once()
         self.app._start_worker.assert_not_called()
 
         self.app.last_records[record.job_id] = {"state": "UNKNOWN"}
         with patch("hpcjm.gui.monitor_window.messagebox.showwarning") as warning:
-            self.app._inspect_directory_for_cleanup(record.hpc_workdir)
+            self.app._inspect_directories_for_cleanup([record.hpc_workdir])
 
         warning.assert_called_once()
+        self.app._start_worker.assert_not_called()
+
+    def test_cleanup_rejects_overlapping_checked_directories(self):
+        self.app.root = object()
+        self.app.store = FakeStore()
+        self.app._start_worker = Mock()
+
+        with patch("hpcjm.gui.monitor_window.messagebox.showerror") as error:
+            self.app._inspect_directories_for_cleanup(
+                ["/home/user", "/home/user/job"]
+            )
+
+        error.assert_called_once()
         self.app._start_worker.assert_not_called()
 
     def test_cleanup_blocks_directory_overlapping_active_job_workdir(self):

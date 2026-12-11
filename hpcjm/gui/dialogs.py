@@ -11,6 +11,7 @@ from tkinter.simpledialog import askstring
 
 from hpcjm.core.sftp_ops import (
     download_file,
+    inspect_remote_directories,
     make_directory_tree,
     read_remote_file_chunk,
 )
@@ -338,12 +339,18 @@ class SlurmLogWatchWindow:
 class RemoteDirectoryBrowser:
     """Asynchronous SFTP directory picker with an optional selection callback."""
 
-    def __init__(self, app, initial_path: str, on_select=None) -> None:
+    def __init__(
+        self, app, initial_path: str, on_select=None, multi_select=False
+    ) -> None:
         self.app = app
         self.on_select = on_select
+        self.multi_select = multi_select
+        self.selected_directories = set()
         self.window = tk.Toplevel(app.root)
         self.window.title(
-            "Select HPC directory" if on_select else "Browse HPC directories"
+            "Select HPC directories" if multi_select
+            else "Select HPC directory" if on_select
+            else "Browse HPC directories"
         )
         # self.window.geometry("620x480")
         self.window.minsize(480, 340)
@@ -383,17 +390,57 @@ class RemoteDirectoryBrowser:
         list_frame = ttk.Frame(self.window, padding=(10, 4))
         list_frame.grid(row=2, column=0, sticky="nsew")
         list_frame.columnconfigure(0, weight=1)
-        list_frame.rowconfigure(0, weight=1)
-        self.directories = tk.Listbox(list_frame, activestyle="dotbox")
-        self.directories.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(
-            list_frame,
-            orient=tk.VERTICAL,
-            command=self.directories.yview,
-        )
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.directories.configure(yscrollcommand=scrollbar.set)
-        self.directories.bind("<Double-Button-1>", self.enter_selected)
+        if self.multi_select:
+            list_frame.rowconfigure(1, weight=1)
+            self.directory_header = ttk.Frame(list_frame)
+            self.directory_header.grid(row=0, column=0, sticky="ew")
+            ttk.Label(self.directory_header, text="Select").grid(
+                row=0, column=0, sticky="w", padx=(4, 8)
+            )
+            ttk.Label(self.directory_header, text="Folder").grid(
+                row=0, column=1, sticky="w"
+            )
+            ttk.Label(self.directory_header, text="Files").grid(
+                row=0, column=2, sticky="e", padx=8
+            )
+            ttk.Label(self.directory_header, text="Size").grid(
+                row=0, column=3, sticky="e", padx=(8, 12)
+            )
+            self.directory_header.columnconfigure(1, weight=1)
+            self.directory_canvas = tk.Canvas(
+                list_frame, highlightthickness=0
+            )
+            self.directory_canvas.grid(row=1, column=0, sticky="nsew")
+            self.directory_rows = ttk.Frame(self.directory_canvas)
+            self.directory_rows_window = self.directory_canvas.create_window(
+                (0, 0), window=self.directory_rows, anchor="nw"
+            )
+            self.directory_rows.bind(
+                "<Configure>", self._update_directory_scrollregion
+            )
+            self.directory_canvas.bind(
+                "<Configure>", self._resize_directory_rows
+            )
+            scrollbar = ttk.Scrollbar(
+                list_frame,
+                orient=tk.VERTICAL,
+                command=self.directory_canvas.yview,
+            )
+            scrollbar.grid(row=1, column=1, sticky="ns")
+            self.directory_canvas.configure(yscrollcommand=scrollbar.set)
+        else:
+            list_frame.rowconfigure(0, weight=1)
+            self.directories = tk.Listbox(list_frame, activestyle="dotbox")
+            self.directories.grid(row=0, column=0, sticky="nsew")
+            scrollbar = ttk.Scrollbar(
+                list_frame,
+                orient=tk.VERTICAL,
+                command=self.directories.yview,
+            )
+            self.directories.configure(yscrollcommand=scrollbar.set)
+            scrollbar.grid(row=0, column=1, sticky="ns")
+        if not self.multi_select:
+            self.directories.bind("<Double-Button-1>", self.enter_selected)
 
         buttons = ttk.Frame(self.window, padding=10)
         buttons.grid(row=3, column=0, sticky="ew")
@@ -402,7 +449,11 @@ class RemoteDirectoryBrowser:
         )
         ttk.Button(
             buttons,
-            text="Select folder" if on_select else "Select this folder",
+            text=(
+                "Select checked folders" if multi_select
+                else "Select folder" if on_select
+                else "Select this folder"
+            ),
             command=self.select_folder,
         ).pack(side=tk.RIGHT)
         self.window.grab_set()
@@ -410,8 +461,15 @@ class RemoteDirectoryBrowser:
 
     def refresh(self):
         requested_path = self.path_var.get().strip() or "."
-        self.status_var.set("Loading remote directories...")
-        self.directories.delete(0, tk.END)
+        self.status_var.set(
+            "Loading folders and calculating sizes..."
+            if self.multi_select else "Loading remote directories..."
+        )
+        if self.multi_select:
+            for child in self.directory_rows.winfo_children():
+                child.destroy()
+        else:
+            self.directories.delete(0, tk.END)
 
         def operation():
             with self.app.connection.open_sftp() as sftp:
@@ -431,6 +489,14 @@ class RemoteDirectoryBrowser:
                 ],
                 key=lambda name: name.lower(),
             )
+            if self.multi_select:
+                folder_paths = [
+                    posixpath.join(current_path, name) for name in folders
+                ]
+                snapshots = inspect_remote_directories(
+                    self.app.connection, folder_paths
+                )
+                folders = list(zip(folders, snapshots))
             return current_path, folders
 
         self.app._start_worker(
@@ -444,10 +510,94 @@ class RemoteDirectoryBrowser:
             return
         current_path, folders = result
         self.path_var.set(current_path)
-        self.directories.delete(0, tk.END)
-        for folder in folders:
-            self.directories.insert(tk.END, folder)
-        self.status_var.set("{0} folder(s)".format(len(folders)))
+        if self.multi_select:
+            self._show_directory_checkboxes(current_path, folders)
+            self.status_var.set(
+                "{0} folder(s) here; {1} selected".format(
+                    len(folders), len(self.selected_directories)
+                )
+            )
+        else:
+            self.directories.delete(0, tk.END)
+            for folder in folders:
+                self.directories.insert(tk.END, folder)
+            self.status_var.set("{0} folder(s)".format(len(folders)))
+
+    def _show_directory_checkboxes(self, current_path, folders):
+        self.visible_folders = list(folders)
+        for child in self.directory_rows.winfo_children():
+            child.destroy()
+        for row, (folder, snapshot) in enumerate(folders):
+            folder_path = posixpath.normpath(
+                posixpath.join(current_path, folder)
+            )
+            selected = folder_path in self.selected_directories
+            covered_by_parent = any(
+                _remote_path_is_within(selected_path, folder_path)
+                and selected_path != folder_path
+                for selected_path in self.selected_directories
+            )
+            selected_var = tk.BooleanVar(value=selected or covered_by_parent)
+            check = ttk.Checkbutton(
+                self.directory_rows,
+                variable=selected_var,
+                state=tk.DISABLED if covered_by_parent else tk.NORMAL,
+                command=lambda path=folder_path, value=selected_var: (
+                    self._toggle_directory(path, value.get())
+                ),
+            )
+            check.grid(row=row, column=0, sticky="w")
+            ttk.Button(
+                self.directory_rows,
+                text=folder,
+                command=lambda name=folder: self._enter_directory(name),
+            ).grid(row=row, column=1, sticky="ew")
+            ttk.Label(
+                self.directory_rows, text=str(snapshot.file_count)
+            ).grid(row=row, column=2, sticky="e", padx=8)
+            ttk.Label(
+                self.directory_rows,
+                text=_format_remote_size(snapshot.total_bytes),
+            ).grid(row=row, column=3, sticky="e", padx=(8, 12))
+        self.directory_rows.columnconfigure(1, weight=1)
+
+    def _toggle_directory(self, folder_path, selected):
+        if selected:
+            if any(
+                _remote_path_is_within(parent, folder_path)
+                for parent in self.selected_directories
+                if parent != folder_path
+            ):
+                return
+            self.selected_directories = {
+                path for path in self.selected_directories
+                if not _remote_path_is_within(folder_path, path)
+                or path == folder_path
+            }
+            self.selected_directories.add(folder_path)
+        else:
+            self.selected_directories.discard(folder_path)
+        current_path = self.path_var.get().strip()
+        self._show_directory_checkboxes(current_path, self.visible_folders)
+        self.status_var.set(
+            "{0} folder(s) selected".format(len(self.selected_directories))
+        )
+
+    def _enter_directory(self, folder_name):
+        self.path_var.set(
+            posixpath.join(self.path_var.get().strip(), folder_name)
+        )
+        self.refresh()
+
+    def _update_directory_scrollregion(self, _event=None):
+        self.directory_canvas.configure(
+            scrollregion=self.directory_canvas.bbox("all")
+        )
+
+    def _resize_directory_rows(self, event):
+        self.directory_canvas.itemconfigure(
+            self.directory_rows_window, width=event.width
+        )
 
     def go_up(self):
         current_path = self.path_var.get().strip()
@@ -509,6 +659,17 @@ class RemoteDirectoryBrowser:
             self.refresh()
 
     def select_folder(self):
+        if self.multi_select:
+            if not self.selected_directories:
+                messagebox.showinfo(
+                    "No folders selected",
+                    "Check one or more folders before continuing.",
+                    parent=self.window,
+                )
+                return
+            self.on_select(sorted(self.selected_directories))
+            self.window.destroy()
+            return
         current_path = self.path_var.get().strip()
         if not current_path or not current_path.startswith("/"):
             messagebox.showerror(
@@ -708,3 +869,13 @@ def _remote_path_is_within(root: str, path: str) -> bool:
         or normalized_root == "/"
         or normalized_path.startswith(normalized_root.rstrip("/") + "/")
     )
+
+
+def _format_remote_size(value: int) -> str:
+    if value >= 1024 ** 3:
+        return "{0:.2f} GiB".format(value / float(1024 ** 3))
+    if value >= 1024 ** 2:
+        return "{0:.2f} MiB".format(value / float(1024 ** 2))
+    if value >= 1024:
+        return "{0:.2f} KiB".format(value / float(1024))
+    return "{0} B".format(value)
