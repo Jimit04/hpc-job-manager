@@ -24,6 +24,7 @@ from hpcjm.gui.constants import LOGGER, TERMINAL_STATES
 from hpcjm.gui.dialogs import (
     MonitorWatchWindow,
     RemoteDirectoryBrowser,
+    RemoteFileBrowser,
     SlurmLogWatchWindow,
 )
 from hpcjm.gui.notifications import notify_job_state
@@ -435,6 +436,7 @@ class MonitorWindowMixin:
             actions.extend([
                 ("View Slurm log", self.view_slurm_log),
                 ("Watch Slurm log", self.watch_slurm_log),
+                ("Watch other file", self.watch_other_file),
             ])
         if record is not None and record.monitor_file:
             actions.append(("Watch monitor file", self.watch_monitor_file))
@@ -711,6 +713,65 @@ class MonitorWindowMixin:
             job_id,
             remote_path,
             record.monitor_file,
+        )
+
+    def watch_other_file(self):
+        job_id = self._selected_job_id()
+        if not job_id:
+            messagebox.showinfo(
+                "Select a job", "Select a job before browsing HPC files.",
+                parent=self.root,
+            )
+            return
+        row = self.last_records.get(job_id, {})
+        record = self.store.load(job_id)
+        workdir = row.get("hpc_workdir") or (
+            record.hpc_workdir if record is not None else ""
+        )
+        if not workdir:
+            messagebox.showerror(
+                "Unknown HPC directory",
+                "This job has no known HPC working directory.",
+                parent=self.root,
+            )
+            return
+        if self.busy:
+            messagebox.showinfo(
+                "Operation in progress",
+                "Wait for the current HPC operation before browsing files.",
+                parent=self.root,
+            )
+            return
+        RemoteFileBrowser(
+            self,
+            workdir,
+            lambda files, root: self._watch_other_file_selected(
+                job_id, files, root
+            ),
+            single_select=True,
+        )
+
+    def _watch_other_file_selected(self, job_id, files, root_path):
+        if len(files) != 1:
+            messagebox.showerror(
+                "Select one file",
+                "Choose exactly one file to watch.",
+                parent=self.root,
+            )
+            return
+        relative_path = files[0]
+        try:
+            remote_path = remote_child_path(root_path, relative_path)
+        except ValueError as exc:
+            messagebox.showerror(
+                "Invalid remote file path", str(exc), parent=self.root
+            )
+            return
+        MonitorWatchWindow(
+            self,
+            job_id,
+            remote_path,
+            relative_path,
         )
 
     def _download_view_file(self, job_id, workdir, remote_name, label):

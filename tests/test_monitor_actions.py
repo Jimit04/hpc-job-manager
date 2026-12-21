@@ -65,6 +65,7 @@ class MonitorActionsTests(unittest.TestCase):
                 "Cancel job",
                 "View Slurm log",
                 "Watch Slurm log",
+                "Watch other file",
                 "Watch monitor file",
                 "Clone / resubmit",
                 "Remove local record",
@@ -94,8 +95,58 @@ class MonitorActionsTests(unittest.TestCase):
 
         self.assertEqual(
             self.action_labels("67890"),
-            ["Cancel job", "View Slurm log", "Watch Slurm log"],
+            [
+                "Cancel job",
+                "View Slurm log",
+                "Watch Slurm log",
+                "Watch other file",
+            ],
         )
+
+    def test_watch_other_file_browses_job_workdir_and_opens_selected_file(self):
+        record = make_record()
+        self.app.store = FakeStore([record])
+        self.app.last_records[record.job_id] = {
+            "state": "RUNNING",
+            "hpc_workdir": record.hpc_workdir,
+        }
+        self.app.busy = False
+        self.app.root = object()
+
+        with patch(
+            "hpcjm.gui.monitor_window.RemoteFileBrowser"
+        ) as browser, patch(
+            "hpcjm.gui.monitor_window.MonitorWatchWindow"
+        ) as watcher:
+            self.app._selected_job_id = Mock(return_value=record.job_id)
+            self.app.watch_other_file()
+
+            browser.assert_called_once()
+            args, kwargs = browser.call_args
+            self.assertEqual(args[:2], (self.app, record.hpc_workdir))
+            self.assertTrue(kwargs["single_select"])
+            args[2](["nested/status.log"], record.hpc_workdir)
+
+        watcher.assert_called_once_with(
+            self.app,
+            record.job_id,
+            "/home/user/mesh/nested/status.log",
+            "nested/status.log",
+        )
+
+    def test_watch_other_file_rejects_paths_outside_job_workdir(self):
+        self.app.root = object()
+        with patch(
+            "hpcjm.gui.monitor_window.MonitorWatchWindow"
+        ) as watcher, patch(
+            "hpcjm.gui.monitor_window.messagebox.showerror"
+        ) as error:
+            self.app._watch_other_file_selected(
+                "12345", ["../outside.log"], "/home/user/mesh"
+            )
+
+        watcher.assert_not_called()
+        error.assert_called_once()
 
     def test_jobs_without_working_directory_do_not_offer_log_actions(self):
         self.app.last_records["67890"] = {"state": "COMPLETED"}

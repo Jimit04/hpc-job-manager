@@ -41,14 +41,14 @@ class MonitorWatchWindow:
         )
 
         self.window = tk.Toplevel(app.root)
-        self.window.title("Watch monitor file - Job {0}".format(job_id))
+        self.window.title("Watch file - Job {0}".format(job_id))
         # self.window.geometry("900x600")
         self.window.minsize(500, 300)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(1, weight=1)
 
-        self.status_var = tk.StringVar(value="Connecting to monitor file...")
+        self.status_var = tk.StringVar(value="Connecting to remote file...")
         ttk.Label(self.window, textvariable=self.status_var).grid(
             row=0, column=0, sticky="ew", padx=10, pady=8
         )
@@ -104,7 +104,7 @@ class MonitorWatchWindow:
                 return monitor_file.read()
 
         self.app._start_worker(
-            "Refreshing monitor file...",
+            "Refreshing remote file...",
             operation,
             on_success=self._show_contents,
             on_error=self._show_refresh_error,
@@ -130,7 +130,7 @@ class MonitorWatchWindow:
             "Refresh failed: {0}. Retrying in 5 seconds.".format(error)
         )
         LOGGER.warning(
-            "Could not refresh monitor file for job %s: %s",
+            "Could not refresh remote file for job %s: %s",
             self.job_id,
             error,
         )
@@ -694,15 +694,20 @@ class RemoteDirectoryBrowser:
 class RemoteFileBrowser:
     """Select existing files below an HPC working directory over SFTP."""
 
-    def __init__(self, app, root_path: str, on_select) -> None:
+    def __init__(
+        self, app, root_path: str, on_select, single_select=False
+    ) -> None:
         self.app = app
         self.root_path = root_path
         self.on_select = on_select
+        self.single_select = single_select
         self.current_path = root_path
         self.entries = []
         self.selected_files = []
         self.window = tk.Toplevel(app.root)
-        self.window.title("Select HPC input files")
+        self.window.title(
+            "Select HPC file" if single_select else "Select HPC input files"
+        )
         self.window.minsize(520, 360)
         self.window.transient(app.root)
         self.window.protocol("WM_DELETE_WINDOW", self._cancel)
@@ -732,7 +737,9 @@ class RemoteFileBrowser:
         list_frame.columnconfigure(0, weight=1)
         list_frame.rowconfigure(0, weight=1)
         self.file_list = tk.Listbox(
-            list_frame, selectmode=tk.EXTENDED, activestyle="dotbox"
+            list_frame,
+            selectmode=tk.BROWSE if single_select else tk.EXTENDED,
+            activestyle="dotbox",
         )
         self.file_list.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(
@@ -747,12 +754,15 @@ class RemoteFileBrowser:
         ttk.Button(buttons, text="Cancel", command=self._cancel).pack(
             side=tk.RIGHT, padx=(6, 0)
         )
-        ttk.Button(buttons, text="Done", command=self._finish).pack(
-            side=tk.RIGHT
-        )
         ttk.Button(
-            buttons, text="Add selected files", command=self.add_selected
-        ).pack(side=tk.LEFT)
+            buttons,
+            text="Select file" if single_select else "Done",
+            command=self._finish,
+        ).pack(side=tk.RIGHT)
+        if not single_select:
+            ttk.Button(
+                buttons, text="Add selected files", command=self.add_selected
+            ).pack(side=tk.LEFT)
         self.window.grab_set()
         self.refresh()
 
@@ -826,6 +836,8 @@ class RemoteFileBrowser:
         if is_directory:
             self.current_path = posixpath.join(self.current_path, name)
             self.refresh()
+        elif self.single_select:
+            self._finish()
 
     def add_selected(self):
         for index in self.file_list.curselection():
@@ -846,6 +858,17 @@ class RemoteFileBrowser:
         )
 
     def _finish(self):
+        if self.single_select:
+            selection = self.file_list.curselection()
+            if not selection or self.entries[selection[0]][1]:
+                self.status_var.set("Select a file to watch.")
+                return
+            name, _is_directory = self.entries[selection[0]]
+            full_path = posixpath.join(self.current_path, name)
+            relative_path = posixpath.relpath(full_path, self.root_path)
+            self.on_select([relative_path], self.root_path)
+            self.window.destroy()
+            return
         self.add_selected()
         if self.on_select is not None:
             self.on_select(list(self.selected_files), self.root_path)

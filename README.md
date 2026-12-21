@@ -86,7 +86,8 @@ Use the **Monitor jobs** view to refresh and filter the job list. Open a row's
 **Actions** menu (or right-click the row) to access actions for that specific
 job, including cancel, log viewing, monitor watching, retrieval, cloning, and
 local-record removal when applicable. The table includes allocated CPUs when
-Slurm reports them. Retrieval supports
+Slurm reports them. **Watch other file** lets you browse the job's HPC working
+directory, select a file, and follow its updates. Retrieval supports
 include/exclude patterns and overwrite policies, shows progress, and can be
 cancelled or retried for failed files. Retrieval patterns support the
 `{input_stem}` placeholder, which is replaced with the main input filename

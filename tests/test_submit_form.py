@@ -131,6 +131,7 @@ class SubmitFormTests(unittest.TestCase):
         browser = RemoteFileBrowser.__new__(RemoteFileBrowser)
         browser.root_path = "/home/user/case"
         browser.current_path = "/home/user/case/inputs"
+        browser.single_select = False
         browser.entries = [("case.inp", False)]
         browser.selected_files = []
         browser.file_list = SelectionList()
@@ -143,6 +144,25 @@ class SubmitFormTests(unittest.TestCase):
         self.assertEqual(
             selected,
             [(["inputs/case.inp"], "/home/user/case")],
+        )
+
+    def test_single_file_picker_selects_file_inside_job_workdir(self):
+        selected = []
+        browser = RemoteFileBrowser.__new__(RemoteFileBrowser)
+        browser.root_path = "/home/user/job"
+        browser.current_path = "/home/user/job/output"
+        browser.single_select = True
+        browser.entries = [("solver.log", False)]
+        browser.file_list = SelectionList()
+        browser.status_var = StatusValue()
+        browser.on_select = lambda paths, root: selected.append((paths, root))
+        browser.window = Window()
+
+        browser._finish()
+
+        self.assertEqual(
+            selected,
+            [(["output/solver.log"], "/home/user/job")],
         )
 
 
