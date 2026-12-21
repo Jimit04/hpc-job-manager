@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from string import Formatter
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 import yaml
 
@@ -193,22 +193,65 @@ def validate_config(config: Dict[str, Any]) -> List[str]:
             issues.extend(_placeholder_issues(
                 monitor_file, "{0}.monitor_file".format(label)
             ))
+        retrieval = solver.get("retrieve", {})
+        if not isinstance(retrieval, dict):
+            issues.append("{0}.retrieve must be a mapping.".format(label))
+            continue
+        for field, default in (("include", ["*"]), ("exclude", [])):
+            patterns = retrieval.get(field, default)
+            pattern_label = "{0}.retrieve.{1}".format(label, field)
+            if not isinstance(patterns, list):
+                issues.append("{0} must be a list.".format(pattern_label))
+                continue
+            if field == "include" and not patterns:
+                issues.append(
+                    "{0} must contain at least one pattern.".format(
+                        pattern_label
+                    )
+                )
+            for index, pattern in enumerate(patterns):
+                item_label = "{0}[{1}]".format(pattern_label, index)
+                if not isinstance(pattern, str) or not pattern:
+                    issues.append("{0} must be a non-empty string.".format(
+                        item_label
+                    ))
+                    continue
+                issues.extend(_placeholder_issues(
+                    pattern, item_label, {"input_stem"}
+                ))
 
     return issues
 
 
-def _placeholder_issues(template: str, label: str) -> List[str]:
+def _placeholder_issues(
+    template: str,
+    label: str,
+    allowed_placeholders: Optional[Set[str]] = None,
+) -> List[str]:
     issues = []
+    allowed = (
+        ALLOWED_PLACEHOLDERS
+        if allowed_placeholders is None else allowed_placeholders
+    )
     try:
+        parsed_fields = list(Formatter().parse(template))
         placeholders: Set[str] = {
-            field_name
-            for _, field_name, _, _ in Formatter().parse(template)
+            field_name for _, field_name, _, _ in parsed_fields
             if field_name is not None
         }
     except ValueError as exc:
         return ["{0} has invalid formatting: {1}".format(label, exc)]
 
-    unknown = sorted(placeholders - ALLOWED_PLACEHOLDERS)
+    if allowed_placeholders is not None and any(
+        format_spec or conversion
+        for _, field_name, format_spec, conversion in parsed_fields
+        if field_name is not None
+    ):
+        issues.append(
+            "{0} placeholders do not support format specifiers or "
+            "conversions.".format(label)
+        )
+    unknown = sorted(placeholders - allowed)
     if unknown:
         issues.append(
             "{0} contains unknown placeholder(s): {1}.".format(

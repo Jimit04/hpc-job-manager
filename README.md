@@ -88,12 +88,15 @@ job, including cancel, log viewing, monitor watching, retrieval, cloning, and
 local-record removal when applicable. The table includes allocated CPUs when
 Slurm reports them. Retrieval supports
 include/exclude patterns and overwrite policies, shows progress, and can be
-cancelled or retried for failed files. Downloads run concurrently, up to four
-files at a time. **Watch Slurm log** follows new output with a two-second
-refresh; **View Slurm log** downloads and opens a snapshot. Cloning a local job opens a
-prefilled Submit form with a new job name. Local-input jobs use a blank HPC
-directory, so the next submission uses a separate work directory; HPC-input
-jobs retain their selected HPC work directory and existing input paths.
+cancelled or retried for failed files. Retrieval patterns support the
+`{input_stem}` placeholder, which is replaced with the main input filename
+without its extension (for example, `{input_stem}*`). Downloads run
+concurrently, up to four files at a time. **Watch Slurm log** follows new
+output with a two-second refresh; **View Slurm log** downloads and opens a
+snapshot. Cloning a local job opens a prefilled Submit form with a new job name.
+Local-input jobs use a blank HPC directory, so the next submission uses a
+separate work directory; HPC-input jobs retain their selected HPC work
+directory and existing input paths.
 
 To clear space, choose **HPC cleanup** beside **Refresh**, check one or more
 folders in the HPC directory browser, and choose **Select checked folders**.

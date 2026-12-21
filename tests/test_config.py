@@ -44,6 +44,29 @@ class ConfigTests(unittest.TestCase):
 
         self.assertIn("defaults.notifications must be true or false.", issues)
 
+    def test_retrieval_patterns_allow_input_stem_placeholder(self):
+        config = copy_default_config()
+        config["solvers"]["command"]["retrieve"]["include"] = [
+            "{input_stem}*"
+        ]
+
+        issues = validate_config(config)
+
+        self.assertFalse(any("retrieve.include" in issue for issue in issues))
+
+    def test_retrieval_patterns_reject_unsupported_placeholders(self):
+        config = copy_default_config()
+        config["solvers"]["command"]["retrieve"]["include"] = [
+            "{job_name}*"
+        ]
+
+        issues = validate_config(config)
+
+        self.assertTrue(any(
+            "retrieve.include[0]" in issue and "unknown placeholder" in issue
+            for issue in issues
+        ))
+
     def test_load_config_raises_with_all_validation_issues(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "config.yaml"

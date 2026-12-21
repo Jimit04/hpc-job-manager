@@ -9,7 +9,10 @@ from pathlib import Path, PurePosixPath
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
-from hpcjm.core.retrieval import retrieve_workdir
+from hpcjm.core.retrieval import (
+    render_retrieval_patterns,
+    retrieve_workdir,
+)
 from hpcjm.core.sftp_ops import (
     clean_remote_directories,
     download_file,
@@ -491,11 +494,23 @@ class MonitorWindowMixin:
             return
         solver = self.config["solvers"].get(record.solver, {})
         retrieval_config = solver.get("retrieve", {})
-        options = self._retrieval_options_dialog(
-            record,
-            retrieval_config.get("include", ["*"]),
-            retrieval_config.get("exclude", []),
-        )
+        try:
+            include = render_retrieval_patterns(
+                retrieval_config.get("include", ["*"]),
+                record.main_input_file,
+            )
+            exclude = render_retrieval_patterns(
+                retrieval_config.get("exclude", []),
+                record.main_input_file,
+            )
+        except (TypeError, ValueError) as exc:
+            messagebox.showerror(
+                "Invalid retrieval pattern",
+                str(exc),
+                parent=self.root,
+            )
+            return
+        options = self._retrieval_options_dialog(record, include, exclude)
         if options is None:
             return
         self._start_retrieval(job_id, options)

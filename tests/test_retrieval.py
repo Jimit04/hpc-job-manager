@@ -9,7 +9,10 @@ from pathlib import Path
 
 import paramiko
 
-from hpcjm.core.retrieval import retrieve_workdir
+from hpcjm.core.retrieval import (
+    render_retrieval_patterns,
+    retrieve_workdir,
+)
 
 
 class FakeSFTP:
@@ -106,6 +109,33 @@ class RetrievalTests(unittest.TestCase):
         )
         self.assertFalse((self.destination / "sub" / "ignored.tmp").exists())
         self.assertFalse((self.destination / "link.txt").exists())
+
+    def test_renders_input_stem_in_retrieval_patterns(self):
+        self.connection.sftp.files["/remote/model.out"] = b"matching"
+        self.connection.sftp.files["/remote/other.out"] = b"not matching"
+        include = render_retrieval_patterns(
+            ["{input_stem}*"], "input/model.inp"
+        )
+
+        summary = retrieve_workdir(
+            self.connection,
+            "/remote",
+            self.destination,
+            include_patterns=include,
+        )
+
+        self.assertEqual(include, ["model*"])
+        self.assertEqual(summary.downloaded, 1)
+        self.assertTrue((self.destination / "model.out").exists())
+        self.assertFalse((self.destination / "other.out").exists())
+
+    def test_input_stem_placeholder_requires_a_main_input_file(self):
+        with self.assertRaisesRegex(ValueError, "requires a main input file"):
+            render_retrieval_patterns(["{input_stem}*"], "")
+
+    def test_retrieval_patterns_reject_unsupported_placeholders(self):
+        with self.assertRaisesRegex(ValueError, "only the \\{input_stem\\}"):
+            render_retrieval_patterns(["{job_name}*"], "model.inp")
 
     def test_downloads_multiple_files_concurrently(self):
         self.connection.sftp.transfer_barrier = threading.Barrier(2)

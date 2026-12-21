@@ -10,6 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
+from string import Formatter
 from typing import Callable, List, Optional, Set
 
 from hpcjm.core.sftp_ops import MAX_PARALLEL_TRANSFERS
@@ -17,6 +18,7 @@ from hpcjm.core.sftp_ops import MAX_PARALLEL_TRANSFERS
 
 LOGGER = logging.getLogger("hpcjm")
 OVERWRITE_POLICIES = ("skip_unchanged", "overwrite_all", "skip_existing")
+RETRIEVAL_PATTERN_PLACEHOLDERS = {"input_stem"}
 
 
 class RetrievalCancelled(Exception):
@@ -39,6 +41,54 @@ class RetrievalSummary:
     failed: List[str] = field(default_factory=list)
     bytes_downloaded: int = 0
     cancelled: bool = False
+
+
+def render_retrieval_patterns(
+    patterns: List[str], input_file: str
+) -> List[str]:
+    """Render supported input-file values in configured retrieval patterns."""
+    if not isinstance(patterns, list):
+        raise ValueError("Retrieval patterns must be provided as a list.")
+    input_stem = posixpath.splitext(posixpath.basename(input_file))[0]
+    rendered = []
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern or "\x00" in pattern:
+            raise ValueError("Retrieval patterns must be non-empty strings.")
+        try:
+            fields = [
+                (field_name, format_spec, conversion)
+                for _, field_name, format_spec, conversion
+                in Formatter().parse(pattern)
+                if field_name is not None
+            ]
+        except ValueError as exc:
+            raise ValueError(
+                "Invalid retrieval pattern formatting: {0}".format(exc)
+            ) from exc
+        unsupported = sorted({
+            field_name for field_name, _, _ in fields
+            if field_name not in RETRIEVAL_PATTERN_PLACEHOLDERS
+        })
+        if unsupported:
+            raise ValueError(
+                "Retrieval patterns support only the {{input_stem}} "
+                "placeholder; unsupported: {0}.".format(
+                    ", ".join(unsupported)
+                )
+            )
+        if any(format_spec or conversion for _, format_spec, conversion in fields):
+            raise ValueError(
+                "Retrieval pattern placeholders do not support format "
+                "specifiers or conversions."
+            )
+        if any(field_name == "input_stem" for field_name, _, _ in fields):
+            if not input_stem:
+                raise ValueError(
+                    "The {input_stem} retrieval placeholder requires a "
+                    "main input file for this job."
+                )
+        rendered.append(pattern.format_map({"input_stem": input_stem}))
+    return rendered
 
 
 def retrieve_workdir(
